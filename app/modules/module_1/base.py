@@ -11,6 +11,15 @@ class WearableDeviceBase(ABC):
     SUPPORTED_STATUSES: tuple[str, ...] = ("paired", "syncing", "offline", "retired")
     DEVICE_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{2,31}$")
     FIRMWARE_PATTERN = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+    ALLOWED_TRANSITIONS: dict[str, tuple[str, ...]] = {
+    "paired": ("syncing", "offline", "retired"),
+    "syncing": ("paired", "offline", "retired"),
+    "offline": ("paired", "retired"),
+    "retired": (),
+    }
+    DEFAULT_LOW_BATTERY_THRESHOLD: int = 20
+    CRITICAL_BATTERY_THRESHOLD: int = 10
+    _SUBCLASS_REGISTRY: dict[str, type["WearableDeviceBase"]] = {}
 
     # Ortak cihaz özelliklerini doğrulayarak yeni bir cihaz nesnesi başlatır 
     def __init__(self, device_id: str, owner_name: str, model: str,
@@ -41,6 +50,7 @@ class WearableDeviceBase(ABC):
     # Cihaz sahibinin adını doğrular
     @owner_name.setter
     def owner_name(self, value: str):
+        self.ensure_not_retired("sahip güncelleme")
         self._owner_name = self.normalize_owner_name(value)
 
     @property
@@ -50,6 +60,7 @@ class WearableDeviceBase(ABC):
     # Cihaz model adını doğrular
     @model.setter
     def model(self, value: str):
+        self.ensure_not_retired("model güncelleme")
         self._model = self.validate_non_empty_text(value, "model")
 
     @property
@@ -59,6 +70,7 @@ class WearableDeviceBase(ABC):
     # Pil yüzdesini 0-100 aralığında ve bool olmayan sayısal değer olarak doğrular
     @battery_level.setter
     def battery_level(self, value: int | float):
+        self.ensure_not_retired("pil seviyesi güncelleme")
         self._battery_level = self.validate_battery_value(value)
 
     @property
@@ -68,7 +80,7 @@ class WearableDeviceBase(ABC):
     # Cihaz durumunu doğrular
     @status.setter
     def status(self, new_status: str):
-        self._status = self.validate_status_value(new_status)
+        self.update_status(new_status)
 
     @property
     def firmware_version(self):
@@ -77,6 +89,7 @@ class WearableDeviceBase(ABC):
     # Yazılım sürümünü semantik sürüm biçiminde doğrular
     @firmware_version.setter
     def firmware_version(self, value: str):
+        self.ensure_not_retired("Yazılım sürümü güncelleme")
         self._firmware_version = self.validate_firmware_version(value)
 
     @property
@@ -111,6 +124,221 @@ class WearableDeviceBase(ABC):
     def to_dict(self) -> dict[str, JsonValue]:
         raise NotImplementedError
 
+    # Durum geçiş kurallarına göre cihaz durumunu günceller
+    def update_status(self, new_status: str):
+        target = self.validate_status_value(new_status)
+        self.ensure_not_retired("Durum güncelleme")
+        if target == self._status:
+            raise ValueError(f"Cihaz zaten '{self._status}' durumunda.")
+        if not self.can_transition(self._status, target):
+            raise ValueError(f"'{self._status}' durumundan '{target}' durumuna geçiş yapılamaz.")
+        self._status = target
+        return self._status
+
+    # Pili tüketir ve değeri sıfırın altına düşürmeden günceller
+    def consume_battery(self, amount: int | float):
+        self.ensure_not_retired("pil tüketimi")
+        updated = max(0, self._battery_level - self.validate_battery_delta(amount))
+        self._battery_level = round(updated, 2) if isinstance(updated, float) else updated
+        return self._battery_level
+
+    # Pili şarj eder ve değeri yüzün üzerine çıkarmadan günceller
+    def charge_battery(self, amount: int | float):
+        self.ensure_not_retired("şarj etme")
+        updated = min(100, self._battery_level + self.validate_battery_delta(amount))
+        self._battery_level = round(updated, 2) if isinstance(updated, float) else updated
+        return self._battery_level
+
+    # Başarılı senkronizasyonu kaydeder ve isteğe bağlı pil maliyetini düşer
+    def record_sync(self, battery_cost: int | float = 0, sync_time: str | None = None) -> dict[str, JsonValue]:
+        self.ensure_not_retired("senkronizasyon kaydı")
+        valid_cost = self.validate_battery_value(battery_cost)
+        resolved_time = (
+            self.validate_non_empty_text(sync_time, "sync_time")
+            if sync_time is not None
+            else self.current_timestamp()
+        )
+        if valid_cost > 0:
+            self.consume_battery(valid_cost)
+        self._sync_count += 1
+        self._last_synced_at = resolved_time
+        return {
+            "device_id": self._device_id,
+            "sync_count": self._sync_count,
+            "last_synced_at": self._last_synced_at,
+            "battery_level": self._battery_level,
+        }
+
+    # Cihazın durumunu retired yapar
+    def retire(self) -> None:
+        self.update_status("retired")
+
+    # Cihaz pilinin verilen eşik değerinin altında veya eşit olup olmadığını kontrol eder
+    def is_low_battery(self, threshold: int | float = DEFAULT_LOW_BATTERY_THRESHOLD):
+        return self._battery_level <= self.validate_battery_value(threshold)
+
+    # Cihazın aktif çalışma durumlarından birinde olup olmadığını döndürür
+    def is_active(self):
+        return self._status in ("paired", "syncing")
+
+    # Cihazın kullanımdan kaldırılıp kaldırılmadığını döndürür
+    def is_retired(self):
+        return self._status == "retired"
+
+    # Cihaz kullanımdan kaldırılmışsa değişiklik yapılmasını engellemek için hata fırlatır
+    def ensure_not_retired(self, operation: str = "güncelleme"):
+        if self._status == "retired":
+            raise ValueError(f"Kullanımdan kaldırılmış cihaz üzerinde '{operation}' işlemi yapılamaz")
+
+    # Cihazın belirli bir sensörü destekleyip desteklemediğini denetler
+    def has_sensor(self, sensor_name: str):
+        clean_name = self.validate_non_empty_text(sensor_name, "sensor_name").lower()
+        return any(sensor.lower() == clean_name for sensor in self.get_sensor_capabilities())
+
+    # Yazılım sürümünü daha yeni bir sürüme yükseltir eski ve yeni sürümü döndürür
+    def update_firmware(self, new_version: str):
+        self.ensure_not_retired("yazılım güncelleme")
+        target = self.validate_firmware_version(new_version)
+        if self.compare_firmware_versions(self._firmware_version, target) >= 0:
+            raise ValueError(f"Yeni yazılım sürümü ({target}) mevcut sürümden ({self._firmware_version}) büyük olmalıdır.")
+        previous = self._firmware_version
+        self._firmware_version = target
+        return previous, self._firmware_version
+
+    # Cihazın temel özet bilgilerini sözlük olarak döndürür
+    def get_summary(self) -> dict[str, JsonValue]:
+        summary = self._base_to_dict()
+        summary["estimated_remaining_hours"] = self.estimate_remaining_hours()
+        summary["sensor_count"] = len(self.get_sensor_capabilities())
+        return summary
+
+    # Alt sınıfların to_dict() çıktısına ekleyeceği ortak alanları döndürür
+    def _base_to_dict(self) -> dict[str, JsonValue]:
+        return {
+            "device_type": self.device_type,
+            "device_id": self._device_id,
+            "owner_name": self._owner_name,
+            "model": self._model,
+            "battery_level": self._battery_level,
+            "status": self._status,
+            "firmware_version": self._firmware_version,
+            "created_at": self._created_at,
+            "last_synced_at": self._last_synced_at,
+            "sync_count": self._sync_count,
+        }
+
+    # Alt sınıfların raporlarına temel pil, bağlantı ve senkronizasyon kontrollerini ekler
+    def _base_diagnostics(self) -> dict[str, JsonValue]:
+        warnings: list[JsonValue] = []
+        if self.is_retired():
+            health_status = "retired"
+            warnings.append("Cihaz kullanımdan kaldırılmış durumda.")
+        else:
+            if self._battery_level <= self.CRITICAL_BATTERY_THRESHOLD:
+                health_status = "critical"
+                warnings.append("Pil seviyesi kritik düzeyde.")
+            elif self._battery_level <= self.DEFAULT_LOW_BATTERY_THRESHOLD or self._status == "offline":
+                health_status = "warning"
+                if self._battery_level <= self.DEFAULT_LOW_BATTERY_THRESHOLD:
+                    warnings.append("Pil seviyesi düşük")
+            else:
+                health_status = "healthy"
+
+            if self._status == "offline":
+                warnings.append("Cihaz çevrimdışı; yeniden eşleştirme gerekir.")
+            if self._sync_count == 0:
+                warnings.append("Cihaz henüz hiç senkronize edilmedi.")
+
+        return {
+            "device_id": self._device_id,
+            "device_type": self.device_type,
+            "status": self._status,
+            "battery_level": self._battery_level,
+            "estimated_remaining_hours": self.estimate_remaining_hours(),
+            "health_status": health_status,
+            "warnings": warnings,
+        }
+
+    # JSON verisinden geri yüklenen zaman damgalarını ve senkronizasyon sayısını doğrular
+    def _restore_metadata(self, data: dict[str, JsonValue]):
+        if data.get("created_at") is not None:
+            self._created_at = self.validate_non_empty_text(data["created_at"], "created_at")
+        if data.get("last_synced_at") is not None:
+            self._last_synced_at = self.validate_non_empty_text(data["last_synced_at"], "last_synced_at")
+        if data.get("sync_count") is not None:
+            raw = data["sync_count"]
+            if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+                raise ValueError("Senkronizasyon sayısı negatif olmayan tam sayı olmalıdır.")
+            self._sync_count = raw
+
+
+    # Desteklenen tüm cihaz durumlarını döndürür
+    @classmethod
+    def supported_statuses(cls) -> tuple[str, ...]:
+        return cls.SUPPORTED_STATUSES
+
+    # Durumlar arasındaki izin verilen geçişlerin kopyasını döndürür
+    @classmethod
+    def allowed_transitions(cls) -> dict[str, tuple[str, ...]]:
+        return dict(cls.ALLOWED_TRANSITIONS)
+
+    # İki durum arasındaki geçişin izin verilip verilmediğini kontrol eder
+    @classmethod
+    def can_transition(cls, current_status: str, target_status: str):
+        return cls.validate_status_value(target_status) in cls.ALLOWED_TRANSITIONS[cls.validate_status_value(current_status)]
+
+    # Yeni cihaz alt sınıflarını doğrulayarak tür adıyla kayıt defterine ekler
+    @classmethod
+    def register_subclass(cls, device_type: str, subclass: type["WearableDeviceBase"]):
+        clean_type = cls.validate_non_empty_text(device_type, "device_type")
+        if not isinstance(subclass, type) or not issubclass(subclass, WearableDeviceBase) or subclass is WearableDeviceBase:
+            raise ValueError("Kayıt edilecek sınıf WearableDeviceBase alt sınıfı olmalıdır.")
+        cls._SUBCLASS_REGISTRY[clean_type.lower()] = subclass
+
+    # Kayıtlı tüm cihaz alt sınıf adlarını döndürür
+    @classmethod
+    def registered_device_types(cls) -> tuple[str, ...]:
+        return tuple(subclass.DEVICE_TYPE for subclass in cls._SUBCLASS_REGISTRY.values())
+
+    # Verilen cihaz türü adına karşılık gelen kayıtlı alt sınıfı döndürür
+    @classmethod
+    def get_subclass(cls, device_type: str) -> type["WearableDeviceBase"] | None:
+        clean_type = cls.validate_non_empty_text(device_type, "device_type").lower()
+        return cls._SUBCLASS_REGISTRY.get(clean_type)
+
+    # Alt sınıfların from_dict() metotlarında ortak temel alanları tek noktadan ayıklar
+    @classmethod
+    def _extract_base_kwargs(cls, data: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        if not isinstance(data, dict):
+            raise ValueError(f"{cls.DEVICE_TYPE} verisi sözlük olmalıdır.")
+        if "device_type" in data and str(data["device_type"]).strip().lower() != cls.DEVICE_TYPE.lower():
+            raise ValueError(f"Beklenen cihaz türü '{cls.DEVICE_TYPE}', gelen: '{data['device_type']}'.")
+        for field in ("device_id", "owner_name", "model"):
+            if field not in data:
+                raise ValueError(f"{cls.DEVICE_TYPE} verisinde '{field}' alanı zorunludur.")
+        return {
+            "device_id": data["device_id"],
+            "owner_name": data["owner_name"],
+            "model": data["model"],
+            "battery_level": data.get("battery_level", 100),
+            "status": data.get("status", "paired"),
+            "firmware_version": data.get("firmware_version", "1.0.0"),
+        }
+
+    # Sözlük verisindeki cihaz türüne göre ilgili alt sınıf örneğini oluşturur
+    @classmethod
+    def from_dict(cls, data: dict[str, JsonValue]) -> "WearableDeviceBase":
+        if not isinstance(data, dict):
+            raise ValueError("Cihaz verisi sözlük biçiminde olmalıdır.")
+        clean_type = cls.validate_non_empty_text(data.get("device_type"), "device_type")
+        subclass = cls._SUBCLASS_REGISTRY.get(clean_type.lower())
+        if subclass is None:
+            raise ValueError(f"Desteklenmeyen cihaz türü: '{clean_type}'.")
+        if subclass.from_dict.__func__ is WearableDeviceBase.from_dict.__func__:
+            raise NotImplementedError(f"'{subclass.__name__}' sınıfı 'from_dict' metodunu uygulamalıdır.")
+        return subclass.from_dict(data)
+
+
     # Cihaz kimliğinin biçimini ve uzunluğunu doğrular
     @staticmethod
     def validate_device_id(device_id: object) -> str:
@@ -126,9 +354,18 @@ class WearableDeviceBase(ABC):
     def validate_battery_value(value: object) -> int | float:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError("Pil seviyesi bool olmayan sayısal bir değer olmalıdır.")
-        if math.isnan(value) or math.isinf(value) or value < 0 or value > 100:
+        if not math.isfinite(value) or value < 0 or value > 100:
             raise ValueError("Pil seviyesi 0 ile 100 arasında sonlu bir sayı olmalıdır.")
         return round(value, 2) if isinstance(value, float) else int(value)
+
+
+    # Şarj veya tüketim için verilen değerin 0'dan büyük ve en fazla 100 olduğunu doğrular
+    @staticmethod
+    def validate_battery_delta(amount: object) -> int | float:
+        valid = WearableDeviceBase.validate_battery_value(amount)
+        if valid <= 0:
+            raise ValueError("Pil işlem miktarı 0'dan büyük olmalıdır.")
+        return valid
 
     # Cihaz sahibi adını temizler, fazla boşlukları kaldırır ve en az 2 karakter olup olmadığını doğrular
     @staticmethod
@@ -152,6 +389,13 @@ class WearableDeviceBase(ABC):
         if not WearableDeviceBase.FIRMWARE_PATTERN.match(cleaned):
             raise ValueError("Yazılım sürümü 'X.Y.Z' biçiminde olmalıdır (ör. 1.2.0).")
         return cleaned
+
+    # İki yazılım sürümünü karşılaştırarak -1, 0 veya 1 döndürür
+    @staticmethod
+    def compare_firmware_versions(current: str, target: str) -> int:
+        c_parts = tuple(int(p) for p in WearableDeviceBase.validate_firmware_version(current).split("."))
+        t_parts = tuple(int(p) for p in WearableDeviceBase.validate_firmware_version(target).split("."))
+        return -1 if c_parts < t_parts else (1 if c_parts > t_parts else 0)
 
     # Durum değerinin desteklenen durumlardan biri olduğunu doğrular
     @staticmethod
