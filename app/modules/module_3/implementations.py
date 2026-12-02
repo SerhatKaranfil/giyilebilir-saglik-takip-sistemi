@@ -95,3 +95,55 @@ class SleepDurationGoal(GoalBase):
     # Uyku hedefinin özetini oluşturdum.
     def ozet(self):
         return f"{self.owner_name}: {self.current_value}/{self.target_value} saat uyku"
+
+
+# Aktivite süresi hedefi için alt sınıf oluşturdum.
+class ActiveMinutesGoal(GoalBase):
+    # Ortak özelliklere aktivite türünü ekledim.
+    def __init__(self, goal_id, owner_name, target_value, start_date, activity_type):
+        super().__init__(goal_id, owner_name, target_value, start_date)
+        self.activity_type = activity_type
+
+    # Aktivite türünü aldım.
+    @property
+    def activity_type(self):
+        return self._activity_type
+
+    # Aktivite türünün boş olmasını engelledim.
+    @activity_type.setter
+    def activity_type(self, deger):
+        if not isinstance(deger, str) or not deger.strip():
+            raise ValueError("Aktivite türü boş olamaz.")
+        self._activity_type = deger.strip()
+
+    # Dakika hedefinin pozitif tam sayı olmasını sağladım.
+    @GoalBase.target_value.setter
+    def target_value(self, deger):
+        if type(deger) != int or deger > 1440:
+            raise ValueError("Aktivite hedefi 1-1440 dakika arasında tam sayı olmalıdır.")
+        GoalBase.target_value.fset(self, deger)
+
+    # Aktivite dakikalarını güncelledim.
+    def ilerleme_guncelle(self, deger, tarih=None):
+        if type(deger) != int:
+            raise ValueError("Aktivite dakikası tam sayı olmalıdır.")
+        if tarih is None:
+            tarih = date.today()
+        if self.tarih_araligi_ilerleme(tarih, tarih) + deger > 1440:
+            raise ValueError("Bir günlük aktivite 1440 dakikayı aşamaz.")
+        self._ilerleme_ekle(deger, tarih)
+
+    # Aktivite süresini saate çevirdim.
+    def aktivite_saati(self):
+        return self.current_value / 60
+
+    # Kalan süreyi verilen oturumlara böldüm.
+    def oturum_plani(self, oturum_suresi):
+        if type(oturum_suresi) != int or oturum_suresi <= 0:
+            raise ValueError("Oturum süresi pozitif tam sayı olmalıdır.")
+        tam, kalan = divmod(self.kalan_miktar(), oturum_suresi)
+        return tam + int(kalan > 0)
+
+    # Aktivite hedefinin özetini oluşturdum.
+    def ozet(self):
+        return f"{self.owner_name}: {self.current_value}/{self.target_value} dakika {self.activity_type}"

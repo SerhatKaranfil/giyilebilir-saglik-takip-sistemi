@@ -1,5 +1,5 @@
 from datetime import date, time
-from app.modules.module_3.implementations import DailyStepGoal, SleepDurationGoal
+from app.modules.module_3.implementations import DailyStepGoal, SleepDurationGoal, ActiveMinutesGoal
 
 
 # Adım ve uyku hedeflerinin çalışmasını örnek verilerle gösterdim.
@@ -17,6 +17,10 @@ def main():
         uyku.ilerleme_guncelle(6.5)
         print(uyku.ozet())
         print("Planlanan kalkış:", uyku.planlanan_kalkis())
+        aktivite = ActiveMinutesGoal(3, "Ahmet", 60, date.today(), "yürüyüş")
+        aktivite.ilerleme_guncelle(30)
+        print(aktivite.ozet())
+        print("Kalan aktivite:", aktivite.kalan_miktar())
     except ValueError as hata:
         print("Hata:", hata)
 
