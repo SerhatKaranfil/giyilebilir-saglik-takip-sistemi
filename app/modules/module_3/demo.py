@@ -1,6 +1,8 @@
 from datetime import date, time
 from app.modules.module_3.implementations import DailyStepGoal, SleepDurationGoal, ActiveMinutesGoal
 
+from app.modules.module_3.repository import GoalRepository
+
 
 # Adım ve uyku hedeflerinin çalışmasını örnek verilerle gösterdim.
 def main():
@@ -21,7 +23,12 @@ def main():
         aktivite.ilerleme_guncelle(30)
         print(aktivite.ozet())
         print("Kalan aktivite:", aktivite.kalan_miktar())
-    except ValueError as hata:
+        depo = GoalRepository()
+        for kayit in (hedef, uyku, aktivite):
+            depo.ekle(kayit)
+        print("Kayıt sayısı:", depo.sayi())
+        print("Bulunan:", depo.bul(2).ozet())
+    except (ValueError, KeyError) as hata:
         print("Hata:", hata)
 
 
