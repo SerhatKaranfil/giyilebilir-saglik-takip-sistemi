@@ -1,8 +1,4 @@
 
-
-
-
-
 # Cihaz yönetim modülü için temel istisna sınıfı
 class DeviceModuleError(Exception):
     def __init__(self, message: str, device_id: str | None = None) -> None:
