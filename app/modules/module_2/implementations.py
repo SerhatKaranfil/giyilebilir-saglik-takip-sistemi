@@ -1,10 +1,132 @@
-# app/modules/module_2/implementations.py
-from app.modules.module_2.base import BaseClass2
+from datetime import datetime
+from .base import MeasurementBase
+from .exceptions import InvalidMeasurementValueError
 
-class Base2SubClass1(BaseClass2):
-    def method2(self):
-        print(f"Sinif Attribute: {self.base2Attribute}")
 
-class Base2SubClass2(BaseClass2):
-    def method2(self):
-        print(f"Sinif Attribute: {self.base2Attribute}")
+class StepMeasurement(MeasurementBase):
+    """Günlük adım sayısını temsil eden ölçüm sınıfı."""
+
+    DEFAULT_DAILY_GOAL = 10000
+
+    def __init__(
+        self,
+        measurement_id: str,
+        device_id: str,
+        value: float,
+        recorded_at: datetime,
+        status: str = "raw",
+        daily_goal: int = DEFAULT_DAILY_GOAL,
+    ) -> None:
+        super().__init__(
+            measurement_id=measurement_id,
+            device_id=device_id,
+            value=value,
+            recorded_at=recorded_at,
+            status=status,
+        )
+        self.daily_goal = daily_goal
+
+    @property
+    def daily_goal(self) -> int:
+        return self._daily_goal
+
+    @daily_goal.setter
+    def daily_goal(self, goal: int) -> None:
+        if isinstance(goal, bool) or not isinstance(goal, int) or goal <= 0:
+            raise InvalidMeasurementValueError("Günlük adım hedefi pozitif tam sayı olmalıdır.")
+        self._daily_goal = goal
+
+    def validate_reading(self) -> bool:
+        return self.is_in_range(self.value, 0, 100000)
+
+    def summarize_impact(self) -> str:
+        percentage = (self.value / self.daily_goal) * 100
+        return f"Adım: {int(self.value)} / {self.daily_goal} (hedefin %{percentage:.1f}'i)."
+
+
+class HeartRateMeasurement(MeasurementBase):
+    """Dakikadaki kalp atış hızını (BPM) temsil eden ölçüm sınıfı."""
+
+    DEFAULT_RESTING_HR = 70
+
+    def __init__(
+        self,
+        measurement_id: str,
+        device_id: str,
+        value: float,
+        recorded_at: datetime,
+        status: str = "raw",
+        resting_hr: int = DEFAULT_RESTING_HR,
+    ) -> None:
+        super().__init__(
+            measurement_id=measurement_id,
+            device_id=device_id,
+            value=value,
+            recorded_at=recorded_at,
+            status=status,
+        )
+        self.resting_hr = resting_hr
+
+    @property
+    def resting_hr(self) -> int:
+        return self._resting_hr
+
+    @resting_hr.setter
+    def resting_hr(self, hr: int) -> None:
+        if isinstance(hr, bool) or not isinstance(hr, int) or not self.is_in_range(hr, 35, 130):
+            raise InvalidMeasurementValueError("Dinlenme nabzı 35-130 BPM aralığında tam sayı olmalıdır.")
+        self._resting_hr = hr
+
+    def validate_reading(self) -> bool:
+        return self.is_in_range(self.value, 30, 240)
+
+    def summarize_impact(self) -> str:
+        diff = self.value - self.resting_hr
+        if self.value < 60:
+            zone = "düşük/dinlenme seviyesi"
+        elif self.value <= 100:
+            zone = "normal seviye"
+        else:
+            zone = "yüksek/aktif seviye"
+        return f"Nabız: {self.value:.0f} BPM ({zone}, dinlenme bazına göre {diff:+.0f} BPM)."
+
+
+class SleepMeasurement(MeasurementBase):
+    """Uyku süresini (saat cinsinden) temsil eden ölçüm sınıfı."""
+
+    DEFAULT_SLEEP_GOAL_HOURS = 8.0
+
+    def __init__(
+        self,
+        measurement_id: str,
+        device_id: str,
+        value: float,
+        recorded_at: datetime,
+        status: str = "raw",
+        sleep_goal_hours: float = DEFAULT_SLEEP_GOAL_HOURS,
+    ) -> None:
+        super().__init__(
+            measurement_id=measurement_id,
+            device_id=device_id,
+            value=value,
+            recorded_at=recorded_at,
+            status=status,
+        )
+        self.sleep_goal_hours = sleep_goal_hours
+
+    @property
+    def sleep_goal_hours(self) -> float:
+        return self._sleep_goal_hours
+
+    @sleep_goal_hours.setter
+    def sleep_goal_hours(self, goal: float) -> None:
+        if isinstance(goal, bool) or not isinstance(goal, (int, float)) or goal <= 0 or goal > 24:
+            raise InvalidMeasurementValueError("Uyku hedefi 0 ile 24 saat arasında geçerli bir sayı olmalıdır.")
+        self._sleep_goal_hours = float(goal)
+
+    def validate_reading(self) -> bool:
+        return self.is_in_range(self.value, 0, 24)
+
+    def summarize_impact(self) -> str:
+        diff = self.value - self.sleep_goal_hours
+        return f"Uyku: {self.value:.1f} saat / {self.sleep_goal_hours:.1f} saat hedef ({diff:+.1f} saat)."
