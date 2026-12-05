@@ -445,3 +445,10 @@ class WearableDeviceBase(ABC):
         return (
             f"{self.device_type} [{self._device_id}] {self._model} | "
             f"Sahip: {self._owner_name} | Pil: %{self._battery_level} | Durum: {self._status}")
+
+    # Mantıksal bayrak alanının kesinlikle bool tipinde olduğunu doğrular
+    @staticmethod
+    def validate_bool_flag(value: object, field_name: str):
+        if not isinstance(value, bool):
+            raise InvalidDeviceDataError(f"'{field_name}' alanı (True/False) olmalıdır.", field_name=field_name)
+        return value

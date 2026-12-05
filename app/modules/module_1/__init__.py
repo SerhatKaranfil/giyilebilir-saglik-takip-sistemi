@@ -5,7 +5,11 @@ from app.modules.module_1.exceptions import (
     InvalidDeviceDataError,
     InvalidStatusTransitionError,
 )
-from app.modules.module_1.implementations import SmartWatch
+from app.modules.module_1.implementations import (
+    SmartWatch,
+    FitnessBand,
+    SmartRing,
+)    
 
 __all__ = [
     "WearableDeviceBase",
@@ -14,4 +18,6 @@ __all__ = [
     "InvalidDeviceDataError",
     "InvalidStatusTransitionError",
     "DeviceRetiredError",
+    "FitnessBand",
+    "SmartRing",
 ]

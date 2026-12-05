@@ -1,6 +1,6 @@
 from app.modules.module_1.base import JsonValue, WearableDeviceBase
 from app.modules.module_1.exceptions import InvalidDeviceDataError
-
+import math
 
 # Ekran, GPS ve sürekli açık ekran özelliklerine sahip akıllı saat sınıfı
 class SmartWatch(WearableDeviceBase):
@@ -135,5 +135,319 @@ class SmartWatch(WearableDeviceBase):
             raise InvalidDeviceDataError(
                 f"Desteklenmeyen ekran türü: '{screen_type}'. İzin verilenler: {allowed}.",
                 field_name="screen_type",
+            )
+        return cleaned
+
+# Uzun pil ömürlü, suya dayanıklı ve uyku takipli akıllı bileklik sınıfı
+class FitnessBand(WearableDeviceBase):
+    DEVICE_TYPE: str = "FitnessBand"
+    SUPPORTED_STRAP_MATERIALS: tuple[str, ...] = ("silicone", "fluoroelastomer", "nylon", "leather", "metal")
+    SWIM_SAFE_MIN_ATM: float = 5.0
+    MAX_WATER_RESISTANCE_ATM: float = 20.0
+    BASE_DAILY_DRAIN_PERCENT: float = 14.0
+
+    # Akıllı bilekliği temel ve su koruma özellikleriyle doğrulayarak başlatır
+    def __init__(
+        self, device_id: str, owner_name: str, model: str, battery_level: int | float = 100,
+        status: str = "paired", firmware_version: str = "1.0.0", water_resistance_atm: int | float = 5.0,
+        strap_material: str = "silicone", sleep_tracking_enabled: bool = True,
+    ):
+        super().__init__(device_id, owner_name, model, battery_level, status, firmware_version)
+        self._water_resistance_atm = self.validate_water_resistance(water_resistance_atm)
+        self._strap_material = self.validate_strap_material(strap_material)
+        self._sleep_tracking_enabled = self.validate_bool_flag(sleep_tracking_enabled, "sleep_tracking_enabled")
+
+    @property
+    def water_resistance_atm(self):
+        return self._water_resistance_atm
+
+    # Su geçirmezlik derecesini doğrulayarak günceller
+    @water_resistance_atm.setter
+    def water_resistance_atm(self, value: int | float):
+        self.ensure_not_retired("su geçirmezlik güncelleme")
+        self._water_resistance_atm = self.validate_water_resistance(value)
+
+    @property
+    def strap_material(self):
+        return self._strap_material
+
+    # Bileklik kayış malzemesini doğrulayarak günceller
+    @strap_material.setter
+    def strap_material(self, value: str):
+        self.ensure_not_retired("kayış malzemesi güncelleme")
+        self._strap_material = self.validate_strap_material(value)
+
+    @property
+    def sleep_tracking_enabled(self):
+        return self._sleep_tracking_enabled
+
+    # Uyku takibi özelliğini doğrulayarak günceller
+    @sleep_tracking_enabled.setter
+    def sleep_tracking_enabled(self, value: bool):
+        self.ensure_not_retired("uyku takibi ayarı")
+        self._sleep_tracking_enabled = self.validate_bool_flag(value, "sleep_tracking_enabled")
+
+    # Bilekliğin yüzme için yeterli su korumasına sahip olup olmadığını döndürür
+    def is_swim_safe(self):
+        return self._water_resistance_atm >= self.SWIM_SAFE_MIN_ATM
+
+    # Uyku takibi özelliğini açıp kapatarak yeni durumu döndürür
+    def toggle_sleep_tracking(self):
+        self.ensure_not_retired("uyku takibi değiştirme")
+        self._sleep_tracking_enabled = not self._sleep_tracking_enabled
+        return self._sleep_tracking_enabled
+
+    # Bilekliğin mevcut ayarlarına göre günlük tahmini pil tüketim yüzdesini hesaplar
+    def calculate_daily_drain_percent(self):
+        drain = self.BASE_DAILY_DRAIN_PERCENT
+        if self._sleep_tracking_enabled:
+            drain += 2.5
+        if self.status == "syncing":
+            drain += 1.5
+        elif self.status == "offline":
+            drain -= 3.0
+        return round(max(4.0, drain), 2)
+
+    # Günlük tüketim oranına göre kalan pil süresini hesaplar
+    def estimate_remaining_hours(self):
+        if self.is_retired() or self.battery_level == 0:
+            return 0.0
+        return round((self.battery_level / self.calculate_daily_drain_percent()) * 24.0, 2)
+
+    # Akıllı bilekliğin desteklediği aktivite ve sağlık sensörlerini listeler
+    def get_sensor_capabilities(self):
+        sensors = ["heart_rate", "spo2", "accelerometer", "step_counter"]
+        if self._sleep_tracking_enabled:
+            sensors.append("sleep_stage_tracker")
+        if self.is_swim_safe():
+            sensors.append("swim_stroke_detector")
+        return sensors
+
+    # Akıllı bilekliğe özgü su koruma, kayış ve uyku takibi raporu üretir
+    def run_diagnostics(self) -> dict[str, JsonValue]:
+        report = self._base_diagnostics()
+        recommendations: list[JsonValue] = []
+        if not self.is_retired():
+            if not self.is_swim_safe():
+                recommendations.append("Cihaz 5 ATM altındadır; yüzme ve derin su teması önerilmez.")
+            if self.is_swim_safe() and self._strap_material == "leather":
+                recommendations.append("Su sporları öncesinde deri kayış yerine silikon kayış kullanın.")
+            if self._sleep_tracking_enabled and self.battery_level <= 15:
+                recommendations.append("Gece pil bitmesini önlemek için uyku takibini geçici olarak kapatabilirsiniz.")
+        report["device_specific_checks"] = {
+            "water_resistance_atm": self._water_resistance_atm,
+            "is_swim_safe": self.is_swim_safe(),
+            "strap_material": self._strap_material,
+            "sleep_tracking_enabled": self._sleep_tracking_enabled,
+            "daily_drain_percent": self.calculate_daily_drain_percent(),
+        }
+        report["recommendations"] = recommendations
+        return report
+
+    # Akıllı bileklik nesnesini JSON uyumlu sözlüğe dönüştürür
+    def to_dict(self) -> dict[str, JsonValue]:
+        data = self._base_to_dict()
+        data.update(
+            {
+                "water_resistance_atm": self._water_resistance_atm,
+                "strap_material": self._strap_material,
+                "sleep_tracking_enabled": self._sleep_tracking_enabled,
+            }
+        )
+        return data
+
+    # Sözlük verisinden doğrulanmış bir FitnessBand örneği oluşturur
+    @classmethod
+    def from_dict(cls, data: dict[str, JsonValue]) -> "FitnessBand":
+        device = cls(
+            **cls._extract_base_kwargs(data),
+            water_resistance_atm=data.get("water_resistance_atm", 5.0),
+            strap_material=data.get("strap_material", "silicone"),
+            sleep_tracking_enabled=data.get("sleep_tracking_enabled", True),
+        )
+        device._restore_metadata(data)
+        return device
+
+    # Su geçirmezlik değerinin 0 ile 20 ATM arasında geçerli sayı olduğunu doğrular
+    @staticmethod
+    def validate_water_resistance(value: object):
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value < 0
+            or value > FitnessBand.MAX_WATER_RESISTANCE_ATM
+        ):
+            raise InvalidDeviceDataError(
+                "Su geçirmezlik değeri 0 ile 20 ATM arasında geçerli bir sayı olmalıdır.",
+                field_name="water_resistance_atm",
+            )
+        return round(float(value), 2)
+
+    # Kayış malzemesinin desteklenen malzeme listesinde olduğunu doğrular
+    @staticmethod
+    def validate_strap_material(material: object) -> str:
+        cleaned = WearableDeviceBase.validate_non_empty_text(material, "strap_material").lower()
+        if cleaned not in FitnessBand.SUPPORTED_STRAP_MATERIALS:
+            allowed = ", ".join(FitnessBand.SUPPORTED_STRAP_MATERIALS)
+            raise InvalidDeviceDataError(
+                f"Desteklenmeyen kayış malzemesi: '{material}'. İzin verilenler: {allowed}.",
+                field_name="strap_material",
+            )
+        return cleaned
+
+
+# Kompakt tasarımlı ve sıcaklık sensörlü akıllı yüzük sınıfı
+class SmartRing(WearableDeviceBase):
+    DEVICE_TYPE: str = "SmartRing"
+    SUPPORTED_MATERIALS: tuple[str, ...] = ("titanium", "ceramic", "stainless_steel", "tungsten")
+    MATERIAL_BASE_WEIGHT_GRAMS: dict[str, float] = {"titanium": 3.0, "ceramic": 3.4, "stainless_steel": 4.2, "tungsten": 5.5}
+    MIN_RING_SIZE: int = 4
+    MAX_RING_SIZE: int = 15
+    STANDARD_SIZE_RANGE: tuple[int, int] = (6, 13)
+    BASE_FULL_CHARGE_HOURS: float = 120.0
+
+    # Akıllı yüzüğü temel ve malzeme özellikleriyle doğrulayarak başlatır
+    def __init__(
+        self, device_id: str, owner_name: str, model: str, battery_level: int | float = 100,
+        status: str = "paired", firmware_version: str = "1.0.0", ring_size: int = 9,
+        material: str = "titanium", skin_temp_sensor: bool = True,
+    ):
+        super().__init__(device_id, owner_name, model, battery_level, status, firmware_version)
+        self._ring_size = self.validate_ring_size(ring_size)
+        self._material = self.validate_material(material)
+        self._skin_temp_sensor = self.validate_bool_flag(skin_temp_sensor, "skin_temp_sensor")
+
+    @property
+    def ring_size(self):
+        return self._ring_size
+
+    # Yüzük numarasını doğrulayarak günceller
+    @ring_size.setter
+    def ring_size(self, value: int):
+        self.ensure_not_retired("yüzük ölçüsü güncelleme")
+        self._ring_size = self.validate_ring_size(value)
+
+    @property
+    def material(self):
+        return self._material
+
+    # Yüzüğün gövde malzemesini doğrulayarak günceller
+    @material.setter
+    def material(self, value: str):
+        self.ensure_not_retired("malzeme güncelleme")
+        self._material = self.validate_material(value)
+
+    @property
+    def skin_temp_sensor(self):
+        return self._skin_temp_sensor
+
+    # Sıcaklık sensörü bilgisini doğrulayarak günceller
+    @skin_temp_sensor.setter
+    def skin_temp_sensor(self, value: bool):
+        self.ensure_not_retired("sıcaklık sensörü ayarı")
+        self._skin_temp_sensor = self.validate_bool_flag(value, "skin_temp_sensor")
+
+    # Yüzük ölçüsünün standart üretim aralığında (6-13) olup olmadığını döndürür
+    def is_standard_size(self):
+        return self.STANDARD_SIZE_RANGE[0] <= self._ring_size <= self.STANDARD_SIZE_RANGE[1]
+
+    # Yüzüğün sıcaklık takibini destekleyip desteklemediğini döndürür
+    def supports_temperature_tracking(self):
+        return self._skin_temp_sensor
+
+    # Malzeme yoğunluğu ve yüzük ölçüsüne göre tahmini ağırlığı gram cinsinden hesaplar
+    def calculate_estimated_weight_grams(self):
+        return round(max(2.0, self.MATERIAL_BASE_WEIGHT_GRAMS[self._material] + (self._ring_size - 6) * 0.15), 2)
+
+    # Yüzük pil kapasitesi ve sıcaklık sensörü yüküne göre kalan süreyi saat cinsinden hesaplar
+    def estimate_remaining_hours(self):
+        if self.is_retired() or self.battery_level == 0:
+            return 0.0
+        size_factor = 1.0 + (self._ring_size - 9) * 0.02
+        temp_divisor = 1.12 if self._skin_temp_sensor else 1.0
+        if self.status == "syncing":
+            status_multiplier = 0.9
+        elif self.status == "offline":
+            status_multiplier = 1.2
+        else:
+            status_multiplier = 1.0
+        hours = (self.BASE_FULL_CHARGE_HOURS * size_factor / temp_divisor) * (self.battery_level / 100.0)
+        return round(hours * status_multiplier, 2)
+
+    # Akıllı yüzüğün desteklediği biyometrik sensörleri listeler
+    def get_sensor_capabilities(self):
+        sensors = ["heart_rate", "hrv", "spo2", "accelerometer", "sleep_stage_tracker"]
+        if self._skin_temp_sensor:
+            sensors.append("skin_temperature")
+        return sensors
+
+    # Akıllı yüzüğe özgü ölçü uyumu, malzeme ve sıcaklık sensörü tanılama raporunu üretir
+    def run_diagnostics(self) -> dict[str, JsonValue]:
+        report = self._base_diagnostics()
+        recommendations: list[JsonValue] = []
+        if not self.is_retired():
+            if not self.is_standard_size():
+                recommendations.append("Özel yüzük ölçüsü nedeniyle optik sensör temas kalibrasyonu kontrol edilmelidir.")
+            if not self._skin_temp_sensor:
+                recommendations.append("Sıcaklık sensörü olmadığından ateş ve döngü trendi takibi devre dışıdır.")
+            if self._material == "tungsten":
+                recommendations.append("Tungsten gövde sert darbelere karşı kırılgan olabilir; yüksek darbelerden kaçının.")
+        report["device_specific_checks"] = {
+            "ring_size": self._ring_size,
+            "is_standard_size": self.is_standard_size(),
+            "material": self._material,
+            "estimated_weight_grams": self.calculate_estimated_weight_grams(),
+            "skin_temp_sensor": self._skin_temp_sensor,
+        }
+        report["recommendations"] = recommendations
+        return report
+
+    # Akıllı yüzük nesnesini JSON uyumlu sözlüğe dönüştürür
+    def to_dict(self) -> dict[str, JsonValue]:
+        data = self._base_to_dict()
+        data.update(
+            {
+                "ring_size": self._ring_size,
+                "material": self._material,
+                "skin_temp_sensor": self._skin_temp_sensor,
+            }
+        )
+        return data
+
+    # Sözlük verisinden doğrulanmış bir SmartRing örneği oluşturur
+    @classmethod
+    def from_dict(cls, data: dict[str, JsonValue]) -> "SmartRing":
+        device = cls(
+            **cls._extract_base_kwargs(data),
+            ring_size=data.get("ring_size", 9),
+            material=data.get("material", "titanium"),
+            skin_temp_sensor=data.get("skin_temp_sensor", True),
+        )
+        device._restore_metadata(data)
+        return device
+
+    # Yüzük numarasının 4 ile 15 arasında tam sayı olduğunu doğrular
+    @staticmethod
+    def validate_ring_size(size: object):
+        if (
+            isinstance(size, bool)
+            or not isinstance(size, int)
+            or size < SmartRing.MIN_RING_SIZE
+            or size > SmartRing.MAX_RING_SIZE
+        ):
+            msg = f"Yüzük ölçüsü {SmartRing.MIN_RING_SIZE} ile {SmartRing.MAX_RING_SIZE} arasında tam sayı olmalıdır."
+            raise InvalidDeviceDataError(msg, field_name="ring_size")
+        return size
+
+    # Yüzük gövde malzemesinin desteklenen malzemelerden biri olduğunu doğrular
+    @staticmethod
+    def validate_material(material: object):
+        cleaned = WearableDeviceBase.validate_non_empty_text(material, "material").lower()
+        if cleaned not in SmartRing.SUPPORTED_MATERIALS:
+            allowed = ", ".join(SmartRing.SUPPORTED_MATERIALS)
+            raise InvalidDeviceDataError(
+                f"Desteklenmeyen yüzük malzemesi: '{material}'. İzin verilenler: {allowed}.",
+                field_name="material",
             )
         return cleaned
