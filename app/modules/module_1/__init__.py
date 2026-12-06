@@ -4,12 +4,15 @@ from app.modules.module_1.exceptions import (
     DeviceRetiredError,
     InvalidDeviceDataError,
     InvalidStatusTransitionError,
+    DeviceNotFoundError,
+    DuplicateDeviceError,
 )
 from app.modules.module_1.implementations import (
     SmartWatch,
     FitnessBand,
     SmartRing,
 )    
+from app.modules.module_1.repository import DeviceRepository
 
 __all__ = [
     "WearableDeviceBase",
@@ -20,4 +23,7 @@ __all__ = [
     "DeviceRetiredError",
     "FitnessBand",
     "SmartRing",
+    "DeviceRepository",
+    "DeviceNotFoundError",
+    "DuplicateDeviceError",
 ]

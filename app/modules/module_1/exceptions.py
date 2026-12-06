@@ -32,3 +32,15 @@ class DeviceRetiredError(DeviceModuleError):
             if operation
             else "Kullanımdan kaldırılmış cihaz üzerinde değişiklik yapılamaz.")
         super().__init__(message or default_msg, device_id=device_id)
+
+
+# Kayıtlarda istenen kimliğe sahip cihaz bulunamadığında fırlatılır
+class DeviceNotFoundError(DeviceModuleError):
+    def __init__(self, device_id: str, message: str | None = None):
+        super().__init__(message or "Belirtilen kimliğe sahip cihaz bulunamadı.", device_id=device_id)
+
+
+# Aynı kimlikte bir cihaz tekrar eklenmek istendiğinde fırlatılır
+class DuplicateDeviceError(DeviceModuleError):
+    def __init__(self, device_id: str, message: str | None = None):
+        super().__init__(message or "Bu kimliğe sahip cihaz zaten kayıtlı.", device_id=device_id)

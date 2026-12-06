@@ -6,6 +6,7 @@ from app.modules.module_1.exceptions import (
     DeviceRetiredError,
     InvalidDeviceDataError,
     InvalidStatusTransitionError,
+    DeviceModuleError,
 )
 
 type JsonValue = str | int | float | bool | None | list["JsonValue"] | dict[str, "JsonValue"]
@@ -27,27 +28,25 @@ class WearableDeviceBase(ABC):
     _SUBCLASS_REGISTRY: dict[str, type["WearableDeviceBase"]] = {}
 
 
-
-
-
-
-
-# Somut alt sınıfları tanımlandığı anda DEVICE_TYPE adıyla kayıt defterine otomatik ekler
+    # Alt sınıfları tanımlandığı anda doğrular ve kayıt defterine otomatik ekler
     def __init_subclass__(cls, **kwargs: object):
         super().__init_subclass__(**kwargs)
         if ABC in cls.__bases__ or "DEVICE_TYPE" not in cls.__dict__:
             return
         clean_type = cls.validate_non_empty_text(cls.DEVICE_TYPE, "DEVICE_TYPE")
-        if clean_type.lower() == WearableDeviceBase.DEVICE_TYPE.lower():
+        normalized_key = clean_type.lower()
+        if normalized_key == WearableDeviceBase.DEVICE_TYPE.lower():
             raise InvalidDeviceDataError(
                 "Alt sınıfın 'DEVICE_TYPE' değeri temel sınıftan farklı olmalıdır.",
                 field_name="DEVICE_TYPE",
             )
-        cls._SUBCLASS_REGISTRY[clean_type.lower()] = cls
-
-
-
-
+        existing = cls._SUBCLASS_REGISTRY.get(normalized_key)
+        if existing is not None and existing is not cls:
+            raise InvalidDeviceDataError(
+                f"'{clean_type}' cihaz türü zaten '{existing.__name__}' sınıfı için kayıtlı.",
+                field_name="DEVICE_TYPE",
+            )
+        cls._SUBCLASS_REGISTRY[normalized_key] = cls
 
 
     # Ortak cihaz özelliklerini doğrulayarak yeni bir cihaz nesnesi başlatır 
@@ -115,11 +114,10 @@ class WearableDeviceBase(ABC):
     def firmware_version(self):
         return self._firmware_version
 
-    # Yazılım sürümünü semantik sürüm biçiminde doğrular
+    # Yazılım sürümünü yalnızca daha güncel bir sürüme yükselterek günceller
     @firmware_version.setter
     def firmware_version(self, value: str):
-        self.ensure_not_retired("Yazılım sürümü güncelleme")
-        self._firmware_version = self.validate_firmware_version(value)
+        self.update_firmware(value)
 
     @property
     def created_at(self):
@@ -155,8 +153,8 @@ class WearableDeviceBase(ABC):
 
     # Durum geçiş kurallarına göre cihaz durumunu günceller
     def update_status(self, new_status: str):
-        target = self.validate_status_value(new_status)
         self.ensure_not_retired("Durum güncelleme")
+        target = self.validate_status_value(new_status)
         if target == self._status:
             raise InvalidStatusTransitionError(
                 self._status,
@@ -171,23 +169,30 @@ class WearableDeviceBase(ABC):
     # Pili tüketir ve değeri sıfırın altına düşürmeden günceller
     def consume_battery(self, amount: int | float):
         self.ensure_not_retired("pil tüketimi")
-        updated = max(0, self._battery_level - self.validate_battery_value(amount, positive_only=True))
+        delta = self.validate_battery_value(amount, positive_only=True, field_name="amount")
+        updated = max(0, self._battery_level - delta)
         self._battery_level = round(updated, 2) if isinstance(updated, float) else updated
         return self._battery_level
 
     # Pili şarj eder ve değeri yüzün üzerine çıkarmadan günceller
     def charge_battery(self, amount: int | float):
         self.ensure_not_retired("şarj etme")
-        updated = min(100, self._battery_level + self.validate_battery_value(amount, positive_only=True))
+        delta = self.validate_battery_value(amount, positive_only=True, field_name="amount")
+        updated = min(100, self._battery_level + delta)
         self._battery_level = round(updated, 2) if isinstance(updated, float) else updated
         return self._battery_level
 
     # Başarılı senkronizasyonu kaydeder ve isteğe bağlı pil maliyetini düşer
     def record_sync(self, battery_cost: int | float = 0, sync_time: str | None = None) -> dict[str, JsonValue]:
         self.ensure_not_retired("senkronizasyon kaydı")
-        valid_cost = self.validate_battery_value(battery_cost)
+        if self._status == "offline":
+            raise DeviceModuleError(
+                "Çevrimdışı (offline) durumdaki cihaz senkronize edilemez.",
+                device_id=self._device_id,
+            )
+        valid_cost = self.validate_battery_value(battery_cost, field_name="battery_cost")
         resolved_time = (
-            self.validate_non_empty_text(sync_time, "sync_time")
+            self.validate_timestamp(sync_time, "sync_time")
             if sync_time is not None
             else self.current_timestamp()
         )
@@ -208,7 +213,7 @@ class WearableDeviceBase(ABC):
 
     # Cihaz pilinin verilen eşik değerinin altında veya eşit olup olmadığını kontrol eder
     def is_low_battery(self, threshold: int | float = DEFAULT_LOW_BATTERY_THRESHOLD):
-        return self._battery_level <= self.validate_battery_value(threshold)
+        return self._battery_level <= self.validate_battery_value(threshold, field_name="threshold")
 
     # Cihazın aktif çalışma durumlarından birinde olup olmadığını döndürür
     def is_active(self):
@@ -269,7 +274,7 @@ class WearableDeviceBase(ABC):
             elif self._battery_level <= self.DEFAULT_LOW_BATTERY_THRESHOLD or self._status == "offline":
                 health_status = "warning"
                 if self._battery_level <= self.DEFAULT_LOW_BATTERY_THRESHOLD:
-                    warnings.append("Pil seviyesi düşük")
+                    warnings.append("Pil seviyesi düşük.")
             else:
                 health_status = "healthy"
 
@@ -289,20 +294,43 @@ class WearableDeviceBase(ABC):
         }
 
     # JSON verisinden geri yüklenen zaman damgalarını ve senkronizasyon sayısını doğrular
-    def _restore_metadata(self, data: dict[str, JsonValue]):
-        if data.get("created_at") is not None:
-            self._created_at = self.validate_non_empty_text(data["created_at"], "created_at")
-        if data.get("last_synced_at") is not None:
-            self._last_synced_at = self.validate_non_empty_text(data["last_synced_at"], "last_synced_at")
+    def _restore_metadata(self, data: dict[str, JsonValue]) -> None:
+        created_at = (
+            self.validate_timestamp(data["created_at"], "created_at")
+            if data.get("created_at") is not None
+            else self._created_at
+        )
+        last_synced_at = (
+            self.validate_timestamp(data["last_synced_at"], "last_synced_at")
+            if data.get("last_synced_at") is not None
+            else None
+        )
+        sync_count = self._sync_count
         if data.get("sync_count") is not None:
             raw = data["sync_count"]
             if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
                 raise InvalidDeviceDataError(
                     "Senkronizasyon sayısı negatif olmayan tam sayı olmalıdır.",
                     field_name="sync_count",
-                    device_id=self._device_id)
-            self._sync_count = raw
+                    device_id=self._device_id,
+                )
+            sync_count = raw
 
+        if sync_count > 0 and last_synced_at is None:
+            raise InvalidDeviceDataError(
+                "Senkronizasyon sayısı 0'dan büyükken 'last_synced_at' alanı boş olamaz.",
+                field_name="last_synced_at",
+                device_id=self._device_id,
+            )
+        if sync_count == 0 and last_synced_at is not None:
+            raise InvalidDeviceDataError(
+                "Senkronizasyon sayısı 0 iken 'last_synced_at' alanı dolu olamaz.",
+                field_name="sync_count",
+                device_id=self._device_id,
+            )
+        self._created_at = created_at
+        self._last_synced_at = last_synced_at
+        self._sync_count = sync_count
 
     # İki durum arasındaki geçişin izin verilip verilmediğini kontrol eder
     @classmethod
@@ -344,7 +372,7 @@ class WearableDeviceBase(ABC):
             "firmware_version": data.get("firmware_version", "1.0.0"),
         }
 
-# Sözlük verisindeki cihaz türüne göre ilgili alt sınıf örneğini oluşturur
+    # Sözlük verisindeki cihaz türüne göre ilgili alt sınıf örneğini oluşturur
     @classmethod
     def from_dict(cls, data: dict[str, JsonValue]) -> "WearableDeviceBase":
         if not isinstance(data, dict):
@@ -356,21 +384,53 @@ class WearableDeviceBase(ABC):
         if subclass.from_dict.__func__ is WearableDeviceBase.from_dict.__func__:
             raise NotImplementedError(f"'{subclass.__name__}' sınıfı 'from_dict' metodunu uygulamalıdır.")
         return subclass.from_dict(data)
-
+    
     # Cihaz kimliğinin biçimini ve uzunluğunu doğrular
-    @staticmethod
-    def validate_device_id(device_id: object) -> str:
+    @classmethod
+    def validate_device_id(cls, device_id: object) -> str:
         if not isinstance(device_id, str) or not device_id.strip():
-            raise InvalidDeviceDataError("Cihaz kimliği boş olmayan bir metin olmalıdır.", field_name="device_id")  
+            raise InvalidDeviceDataError("Cihaz kimliği boş olmayan bir metin olmalıdır.", field_name="device_id")
         cleaned = device_id.strip()
-        if not WearableDeviceBase.DEVICE_ID_PATTERN.match(cleaned):
-            msg = "Cihaz kimliği 3-32 karakter olmalı; harf/rakamla başlayıp yalnızca harf, rakam, '-' ve '_' içermelidir."  
-            raise InvalidDeviceDataError(msg, field_name="device_id")  
+        if not cls.DEVICE_ID_PATTERN.match(cleaned):
+            msg = "Cihaz kimliği 3-32 karakter olmalı; harf/rakamla başlayıp yalnızca harf, rakam, '-' ve '_' içermelidir."
+            raise InvalidDeviceDataError(msg, field_name="device_id")
         return cleaned
+
+    #Yazılım sürümünün (X.Y.Z) biçimine uyduğunu doğrular
+    @classmethod
+    def validate_firmware_version(cls, version: object) -> str:
+        cleaned = cls.validate_non_empty_text(version, "firmware_version")
+        if not cls.FIRMWARE_PATTERN.match(cleaned):
+            raise InvalidDeviceDataError(
+                "Yazılım sürümü 'X.Y.Z' biçiminde olmalıdır (ör. 1.2.0).",
+                field_name="firmware_version",
+            )
+        return cleaned
+
+    # İki yazılım sürümünü karşılaştırarak -1, 0 veya 1 döndürür
+    @classmethod
+    def compare_firmware_versions(cls, current: str, target: str) -> int:
+        c_parts = tuple(int(p) for p in cls.validate_firmware_version(current).split("."))
+        t_parts = tuple(int(p) for p in cls.validate_firmware_version(target).split("."))
+        return -1 if c_parts < t_parts else (1 if c_parts > t_parts else 0)
+
+    #Durum değerinin desteklenen durumlardan biri olduğunu doğrular
+    @classmethod
+    def validate_status_value(cls, status: object) -> str:
+        if not isinstance(status, str) or not status.strip():
+            raise InvalidDeviceDataError("Cihaz durumu boş olmayan bir metin olmalıdır.", field_name="status")
+        normalized = status.strip().lower()
+        if normalized not in cls.SUPPORTED_STATUSES:
+            allowed = ", ".join(cls.SUPPORTED_STATUSES)
+            raise InvalidDeviceDataError(
+                f"Geçersiz cihaz durumu: '{status}'. İzin verilenler: {allowed}.",
+                field_name="status",
+            )
+        return normalized
 
     # Pil yüzdesinin bool olmayan ve 0-100 aralığında sonlu bir değer olup olmadığını doğrular
     @staticmethod
-    def validate_battery_value(value: object, positive_only: bool = False) -> int | float:
+    def validate_battery_value(value: object, positive_only: bool = False, field_name: str = "battery_level") -> int | float:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise InvalidDeviceDataError(
                 "Pil seviyesi bool olmayan sayısal bir değer olmalıdır.",
@@ -401,38 +461,36 @@ class WearableDeviceBase(ABC):
             raise InvalidDeviceDataError(f"'{field_name}' alanı boş olmayan bir metin olmalıdır.", field_name=field_name)  
         return " ".join(value.strip().split())
 
-    # Yazılım sürümünün (X.Y.Z) biçimine uyduğunu doğrular
-    @staticmethod
-    def validate_firmware_version(version: object) -> str:
-        cleaned = WearableDeviceBase.validate_non_empty_text(version, "firmware_version")
-        if not WearableDeviceBase.FIRMWARE_PATTERN.match(cleaned):
-            raise InvalidDeviceDataError("Yazılım sürümü 'X.Y.Z' biçiminde olmalıdır (ör. 1.2.0).", field_name="firmware_version")  
-        return cleaned
-
-    # İki yazılım sürümünü karşılaştırarak -1, 0 veya 1 döndürür
-    @staticmethod
-    def compare_firmware_versions(current: str, target: str) -> int:
-        c_parts = tuple(int(p) for p in WearableDeviceBase.validate_firmware_version(current).split("."))
-        t_parts = tuple(int(p) for p in WearableDeviceBase.validate_firmware_version(target).split("."))
-        return -1 if c_parts < t_parts else (1 if c_parts > t_parts else 0)
-
-    # Durum değerinin desteklenen durumlardan biri olduğunu doğrular
-    @staticmethod
-    def validate_status_value(status: object) -> str:
-        if not isinstance(status, str) or not status.strip():
-            raise InvalidDeviceDataError("Cihaz durumu boş olmayan bir metin olmalıdır.", field_name="status")
-        normalized = status.strip().lower()
-        if normalized not in WearableDeviceBase.SUPPORTED_STATUSES:
-            allowed = ", ".join(WearableDeviceBase.SUPPORTED_STATUSES)
-            raise InvalidDeviceDataError(
-                f"Geçersiz cihaz durumu: '{status}'. İzin verilenler: {allowed}.",
-                field_name="status") 
-        return normalized
-
     # UTC tabanlı geçerli ISO-8601 zaman damgasını üretir
     @staticmethod
     def current_timestamp() -> str:
         return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+    # Mantıksal bayrak alanının kesinlikle bool tipinde olduğunu doğrular
+    @staticmethod
+    def validate_bool_flag(value: object, field_name: str):
+        if not isinstance(value, bool):
+            raise InvalidDeviceDataError(f"'{field_name}' alanı (True/False) olmalıdır.", field_name=field_name)
+        return value
+
+    # Türkçe ve İngilizce harfler için büyük-küçük harf duyarsız arama anahtarı üretir
+    @staticmethod
+    def normalize_search_key(text: object, field_name: str = "search_text") -> str:
+        collapsed = WearableDeviceBase.validate_non_empty_text(text, field_name)
+        return collapsed.replace("İ", "i").replace("I", "i").replace("ı", "i").casefold()
+
+    #Zaman damgasının geçerli bir ISO-8601 tarih-saat metni olduğunu doğrular
+    @staticmethod
+    def validate_timestamp(value: object, field_name: str = "timestamp") -> str:
+        cleaned = WearableDeviceBase.validate_non_empty_text(value, field_name)
+        try:
+            datetime.fromisoformat(cleaned)
+        except ValueError as exc:
+            raise InvalidDeviceDataError(
+                f"'{field_name}' alanı geçerli bir ISO-8601 zaman damgası olmalıdır.",
+                field_name=field_name,
+            ) from exc
+        return cleaned
 
     # Cihazın geliştirici odaklı metnini döndürür
     def __repr__(self):
@@ -446,9 +504,12 @@ class WearableDeviceBase(ABC):
             f"{self.device_type} [{self._device_id}] {self._model} | "
             f"Sahip: {self._owner_name} | Pil: %{self._battery_level} | Durum: {self._status}")
 
-    # Mantıksal bayrak alanının kesinlikle bool tipinde olduğunu doğrular
-    @staticmethod
-    def validate_bool_flag(value: object, field_name: str):
-        if not isinstance(value, bool):
-            raise InvalidDeviceDataError(f"'{field_name}' alanı (True/False) olmalıdır.", field_name=field_name)
-        return value
+    #İki cihaz nesnesinin aynı tür ve aynı device_id değerine sahip olup olmadığını kontrol eder
+    def __eq__(self, other: object) -> bool:
+        if type(self) is not type(other):
+            return NotImplemented
+        return self._device_id == other._device_id
+
+    #Sözlük ve küme kullanımı için değişmeyen özetini döndürür
+    def __hash__(self) -> int:
+        return hash((type(self), self._device_id))             

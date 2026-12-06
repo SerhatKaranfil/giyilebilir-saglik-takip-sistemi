@@ -8,6 +8,8 @@ class SmartWatch(WearableDeviceBase):
     SUPPORTED_SCREEN_TYPES: tuple[str, ...] = ("AMOLED", "OLED", "LCD", "MIP")
     SCREEN_POWER_FACTORS: dict[str, float] = {"AMOLED": 1.0, "OLED": 1.05, "LCD": 1.25, "MIP": 0.7}
     BASE_FULL_CHARGE_HOURS: float = 48.0
+    AOD_WARNING_BATTERY_THRESHOLD: int = 30
+    GPS_WARNING_BATTERY_THRESHOLD: int = 20
 
     # Akıllı saati temel ve ekran GPS özellikleriyle doğrulayarak başlatır
     def __init__(
@@ -87,9 +89,9 @@ class SmartWatch(WearableDeviceBase):
         report = self._base_diagnostics()
         recommendations: list[JsonValue] = []
         if not self.is_retired():
-            if self._always_on_display and self.battery_level <= 30:
+            if self._always_on_display and self.battery_level <= self.AOD_WARNING_BATTERY_THRESHOLD:
                 recommendations.append("Pil ömrünü uzatmak için sürekli açık ekran özelliğini kapatın.")
-            if self._has_gps and self.battery_level <= 20:
+            if self._has_gps and self.battery_level <= self.GPS_WARNING_BATTERY_THRESHOLD:
                 recommendations.append("Düşük pilde kesintisiz GPS takibini durdurun.")
             if self._screen_type == "LCD" and self._always_on_display:
                 recommendations.append("LCD panelde sürekli açık ekran yüksek enerji tüketimine yol açar.")
@@ -127,11 +129,11 @@ class SmartWatch(WearableDeviceBase):
         return device
 
     # Ekran türünün desteklenen panel listesinde olduğunu doğrular
-    @staticmethod
-    def validate_screen_type(screen_type: object):
-        cleaned = WearableDeviceBase.validate_non_empty_text(screen_type, "screen_type").upper()
-        if cleaned not in SmartWatch.SUPPORTED_SCREEN_TYPES:
-            allowed = ", ".join(SmartWatch.SUPPORTED_SCREEN_TYPES)
+    @classmethod
+    def validate_screen_type(cls, screen_type: object) -> str:
+        cleaned = cls.validate_non_empty_text(screen_type, "screen_type").upper()
+        if cleaned not in cls.SUPPORTED_SCREEN_TYPES:
+            allowed = ", ".join(cls.SUPPORTED_SCREEN_TYPES)
             raise InvalidDeviceDataError(
                 f"Desteklenmeyen ekran türü: '{screen_type}'. İzin verilenler: {allowed}.",
                 field_name="screen_type",
@@ -145,6 +147,7 @@ class FitnessBand(WearableDeviceBase):
     SWIM_SAFE_MIN_ATM: float = 5.0
     MAX_WATER_RESISTANCE_ATM: float = 20.0
     BASE_DAILY_DRAIN_PERCENT: float = 14.0
+    SLEEP_TRACKING_LOW_BATTERY_THRESHOLD: int = 15
 
     # Akıllı bilekliği temel ve su koruma özellikleriyle doğrulayarak başlatır
     def __init__(
@@ -232,7 +235,7 @@ class FitnessBand(WearableDeviceBase):
                 recommendations.append("Cihaz 5 ATM altındadır; yüzme ve derin su teması önerilmez.")
             if self.is_swim_safe() and self._strap_material == "leather":
                 recommendations.append("Su sporları öncesinde deri kayış yerine silikon kayış kullanın.")
-            if self._sleep_tracking_enabled and self.battery_level <= 15:
+            if self._sleep_tracking_enabled and self.battery_level <= self.SLEEP_TRACKING_LOW_BATTERY_THRESHOLD:
                 recommendations.append("Gece pil bitmesini önlemek için uyku takibini geçici olarak kapatabilirsiniz.")
         report["device_specific_checks"] = {
             "water_resistance_atm": self._water_resistance_atm,
@@ -269,27 +272,27 @@ class FitnessBand(WearableDeviceBase):
         return device
 
     # Su geçirmezlik değerinin 0 ile 20 ATM arasında geçerli sayı olduğunu doğrular
-    @staticmethod
-    def validate_water_resistance(value: object):
+    @classmethod
+    def validate_water_resistance(cls, value: object) -> float:
         if (
             isinstance(value, bool)
             or not isinstance(value, (int, float))
             or not math.isfinite(value)
             or value < 0
-            or value > FitnessBand.MAX_WATER_RESISTANCE_ATM
+            or value > cls.MAX_WATER_RESISTANCE_ATM
         ):
             raise InvalidDeviceDataError(
-                "Su geçirmezlik değeri 0 ile 20 ATM arasında geçerli bir sayı olmalıdır.",
+                f"Su geçirmezlik değeri 0 ile {cls.MAX_WATER_RESISTANCE_ATM:g} ATM arasında geçerli bir sayı olmalıdır.",
                 field_name="water_resistance_atm",
             )
         return round(float(value), 2)
 
     # Kayış malzemesinin desteklenen malzeme listesinde olduğunu doğrular
-    @staticmethod
-    def validate_strap_material(material: object) -> str:
-        cleaned = WearableDeviceBase.validate_non_empty_text(material, "strap_material").lower()
-        if cleaned not in FitnessBand.SUPPORTED_STRAP_MATERIALS:
-            allowed = ", ".join(FitnessBand.SUPPORTED_STRAP_MATERIALS)
+    @classmethod
+    def validate_strap_material(cls, material: object) -> str:
+        cleaned = cls.validate_non_empty_text(material, "strap_material").lower()
+        if cleaned not in cls.SUPPORTED_STRAP_MATERIALS:
+            allowed = ", ".join(cls.SUPPORTED_STRAP_MATERIALS)
             raise InvalidDeviceDataError(
                 f"Desteklenmeyen kayış malzemesi: '{material}'. İzin verilenler: {allowed}.",
                 field_name="strap_material",
@@ -351,10 +354,6 @@ class SmartRing(WearableDeviceBase):
     # Yüzük ölçüsünün standart üretim aralığında (6-13) olup olmadığını döndürür
     def is_standard_size(self):
         return self.STANDARD_SIZE_RANGE[0] <= self._ring_size <= self.STANDARD_SIZE_RANGE[1]
-
-    # Yüzüğün sıcaklık takibini destekleyip desteklemediğini döndürür
-    def supports_temperature_tracking(self):
-        return self._skin_temp_sensor
 
     # Malzeme yoğunluğu ve yüzük ölçüsüne göre tahmini ağırlığı gram cinsinden hesaplar
     def calculate_estimated_weight_grams(self):
@@ -427,25 +426,26 @@ class SmartRing(WearableDeviceBase):
         device._restore_metadata(data)
         return device
 
-    # Yüzük numarasının 4 ile 15 arasında tam sayı olduğunu doğrular
-    @staticmethod
-    def validate_ring_size(size: object):
+    #Yüzük numarasının desteklenen aralıkta tam sayı olduğunu doğrular
+    @classmethod
+    def validate_ring_size(cls, size: object) -> int:
         if (
             isinstance(size, bool)
             or not isinstance(size, int)
-            or size < SmartRing.MIN_RING_SIZE
-            or size > SmartRing.MAX_RING_SIZE
+            or size < cls.MIN_RING_SIZE
+            or size > cls.MAX_RING_SIZE
         ):
-            msg = f"Yüzük ölçüsü {SmartRing.MIN_RING_SIZE} ile {SmartRing.MAX_RING_SIZE} arasında tam sayı olmalıdır."
+            msg = f"Yüzük ölçüsü {cls.MIN_RING_SIZE} ile {cls.MAX_RING_SIZE} arasında tam sayı olmalıdır."
             raise InvalidDeviceDataError(msg, field_name="ring_size")
         return size
-
-    # Yüzük gövde malzemesinin desteklenen malzemelerden biri olduğunu doğrular
-    @staticmethod
-    def validate_material(material: object):
-        cleaned = WearableDeviceBase.validate_non_empty_text(material, "material").lower()
-        if cleaned not in SmartRing.SUPPORTED_MATERIALS:
-            allowed = ", ".join(SmartRing.SUPPORTED_MATERIALS)
+    
+    #Yüzük gövde malzemesinin desteklenen malzemelerden biri olduğunu doğrular.
+    @classmethod
+    def validate_material(cls, material: object) -> str:
+        
+        cleaned = cls.validate_non_empty_text(material, "material").lower()
+        if cleaned not in cls.SUPPORTED_MATERIALS:
+            allowed = ", ".join(cls.SUPPORTED_MATERIALS)
             raise InvalidDeviceDataError(
                 f"Desteklenmeyen yüzük malzemesi: '{material}'. İzin verilenler: {allowed}.",
                 field_name="material",
