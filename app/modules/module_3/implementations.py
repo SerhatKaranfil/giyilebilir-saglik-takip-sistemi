@@ -279,3 +279,11 @@ class GoalService:
         if not isinstance(hedef, self.hedef_sinifi(tur)):
             raise ValueError("Ölçüm türü hedefle uyuşmuyor.")
         return self.ilerleme_guncelle(goal_id, deger, tarih)
+
+    # Verilen bitiş gününü içeren yedi günlük raporu hazırladım.
+    def haftalik_rapor(self, owner_name, bitis=None):
+        from app.modules.module_3.reporting import WeeklyGoalReport
+        if bitis is None:
+            bitis = date.today()
+        rapor = WeeklyGoalReport(owner_name, bitis, self.kullanici_hedefleri(owner_name))
+        return rapor

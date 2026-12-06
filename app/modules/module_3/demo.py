@@ -41,6 +41,8 @@ def servis_ornegi():
     servis.ilerleme_guncelle(3, 30)
     print("Sürdürülen hedef:", servis.hedef_bul(3).status)
     print("Durum sayıları:", servis.durum_sayilari("Ayşe"))
+    print("\nHaftalık rapor")
+    print(servis.haftalik_rapor("Ayşe", bugun).metin())
 
 
 # Örnekleri çalıştırıp beklenmeyen geçersiz girişleri yakaladım.
