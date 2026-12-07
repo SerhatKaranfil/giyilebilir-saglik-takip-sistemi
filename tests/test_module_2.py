@@ -68,6 +68,44 @@ class TestModule2Measurements(unittest.TestCase):
                 daily_goal=-5,
             )
 
+    def test_rejected_status_blocks_validation(self):
+        now = datetime(2026, 12, 7, 12, 0)
+        step = StepMeasurement(
+            measurement_id="m-5",
+            device_id="watch-01",
+            value=5000,
+            recorded_at=now,
+            daily_goal=8000,
+        )
+        step.mark_rejected()
+        self.assertEqual(step.status, "rejected")
+
+        with self.assertRaises(InvalidStatusTransitionError):
+            step.mark_validated()
+
+    def test_heart_rate_validation_checks_reading(self):
+        now = datetime(2026, 12, 7, 12, 10)
+        hr = HeartRateMeasurement(
+            measurement_id="m-6",
+            device_id="watch-01",
+            value=72,
+            recorded_at=now,
+            resting_hr=65,
+        )
+        self.assertTrue(hr.validate_reading())
+        self.assertIn("72 BPM", hr.summarize_impact())
+
+    def test_sleep_validation_and_status(self):
+        now = datetime(2026, 12, 7, 12, 20)
+        sleep = SleepMeasurement(
+            measurement_id="m-7",
+            device_id="watch-01",
+            value=8.0,
+            recorded_at=now,
+        )
+        self.assertTrue(sleep.validate_reading())
+        self.assertEqual(sleep.status, "raw")
+
 
 if __name__ == "__main__":
     unittest.main()
