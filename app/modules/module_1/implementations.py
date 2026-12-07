@@ -1,5 +1,10 @@
 from app.modules.module_1.base import JsonValue, WearableDeviceBase
-from app.modules.module_1.exceptions import InvalidDeviceDataError
+from app.modules.module_1.exceptions import (
+    DuplicateDeviceError,
+    InvalidDeviceDataError,
+    InvalidStatusTransitionError,
+)
+from app.modules.module_1.repository import DeviceRepository
 import math
 
 # Ekran, GPS ve sürekli açık ekran özelliklerine sahip akıllı saat sınıfı
@@ -451,3 +456,231 @@ class SmartRing(WearableDeviceBase):
                 field_name="material",
             )
         return cleaned
+
+
+# Cihaz yönetimi iş kurallarını yürüten servis sınıfı
+class DeviceService:
+    def __init__(self, repository: DeviceRepository):
+        if not isinstance(repository, DeviceRepository):
+            raise InvalidDeviceDataError(
+                "DeviceService geçerli bir DeviceRepository örneği ile başlatılmalıdır.",
+                field_name="repository",
+            )
+        self._repository = repository
+
+    @property
+    def repository(self) -> DeviceRepository:
+        return self._repository
+
+    # Hazır bir cihaz nesnesini doğrulayarak depoya kaydeder
+    def register_device(self, device: WearableDeviceBase) -> WearableDeviceBase:
+        return self._repository.add(device)
+
+    # Cihaz türü adına göre kayıtlı alt sınıfı oluşturur ve depoya kaydeder
+    def create_and_register_device(self, device_type: str, **kwargs: object) -> WearableDeviceBase:
+        device_class = WearableDeviceBase.get_subclass(device_type)
+        if device_class is None:
+            available = ", ".join(WearableDeviceBase.registered_device_types())
+            raise InvalidDeviceDataError(
+                f"Bilinmeyen cihaz türü: '{device_type}'. Desteklenen türler: {available}.",
+                field_name="device_type",
+            )
+        try:
+            device = device_class(**kwargs)
+        except TypeError as exc:
+            raise InvalidDeviceDataError(
+                f"'{device_class.DEVICE_TYPE}' için geçersiz veya eksik parametre: {exc}",
+                field_name="kwargs",
+            ) from exc
+        return self._repository.add(device)
+
+    # Yeni bir cihazı eşleştirip kaydeder veya kayıtlı cihazı yeniden eşleştirir
+    def pair_device(self, device_or_id: WearableDeviceBase | str) -> WearableDeviceBase:
+        if isinstance(device_or_id, str):
+            device = self._repository.get_by_id(device_or_id)
+            device.ensure_not_retired("eşleştirme")
+            if device.status != "paired":
+                device.update_status("paired")
+                self._repository.update(device)
+            return device
+        if isinstance(device_or_id, WearableDeviceBase):
+            device_or_id.ensure_not_retired("eşleştirme")
+            if self._repository.exists(device_or_id.device_id):
+                raise DuplicateDeviceError(device_or_id.device_id)
+            if device_or_id.status != "paired":
+                device_or_id.update_status("paired")
+            return self._repository.add(device_or_id)
+        raise InvalidDeviceDataError(
+            "Eşleştirme için cihaz nesnesi veya cihaz kimliği verilmelidir.",
+            field_name="device_or_id",
+        )
+
+    # Kimliğe göre kayıtlı cihazı getirir
+    def get_device(self, device_id: str) -> WearableDeviceBase:
+        return self._repository.get_by_id(device_id)
+
+    # Kimliğe göre cihazı siler
+    def remove_device(self, device_id: str) -> WearableDeviceBase:
+        return self._repository.delete(device_id)
+
+    # Cihazın durumunu geçiş kurallarını uygulayarak günceller
+    def update_device_status(self, device_id: str, new_status: str) -> WearableDeviceBase:
+        device = self._repository.get_by_id(device_id)
+        device.update_status(new_status)
+        return self._repository.update(device)
+
+    # Pil yeterliyse cihazı senkronizasyon durumuna geçirir
+    def start_sync(self, device_id: str) -> WearableDeviceBase:
+        device = self._repository.get_by_id(device_id)
+        device.ensure_not_retired("senkronizasyon başlatma")
+        if device.battery_level <= 0:
+            raise InvalidDeviceDataError(
+                "Pili tamamen bitmiş (%0) bir cihaz senkronizasyon başlatamaz.",
+                field_name="battery_level",
+                device_id=device.device_id,
+            )
+        device.update_status("syncing")
+        return self._repository.update(device)
+
+    # Devam eden senkronizasyonu tamamlar, sayacı artırır ve cihazı paired durumuna döndürür
+    def complete_sync(
+        self,
+        device_id: str,
+        battery_cost: int | float = 1,
+        sync_time: str | None = None,
+    ) -> dict[str, JsonValue]:
+        device = self._repository.get_by_id(device_id)
+        device.ensure_not_retired("senkronizasyon tamamlama")
+        if device.status != "syncing":
+            raise InvalidStatusTransitionError(
+                device.status,
+                "paired",
+                device_id=device.device_id,
+                message="Senkronizasyonu tamamlamak için cihaz 'syncing' durumunda olmalıdır.",
+            )
+        sync_info = device.record_sync(battery_cost=battery_cost, sync_time=sync_time)
+        device.update_status("paired")
+        self._repository.update(device)
+        sync_info["status"] = device.status
+        return sync_info
+
+    # Cihazı çevrimdışı durumuna geçirir
+    def set_device_offline(self, device_id: str) -> WearableDeviceBase:
+        return self.update_device_status(device_id, "offline")
+
+    # Cihazı kalıcı olarak kullanımdan kaldırır
+    def retire_device(self, device_id: str) -> WearableDeviceBase:
+        device = self._repository.get_by_id(device_id)
+        device.retire()
+        return self._repository.update(device)
+
+    # Cihazın pil seviyesini doğrudan yeni bir değere ayarlar
+    def update_battery_level(self, device_id: str, battery_level: int | float) -> WearableDeviceBase:
+        device = self._repository.get_by_id(device_id)
+        device.battery_level = battery_level
+        return self._repository.update(device)
+
+    # Cihazın pilini belirtilen miktarda şarj eder
+    def charge_device(self, device_id: str, amount: int | float) -> WearableDeviceBase:
+        device = self._repository.get_by_id(device_id)
+        device.charge_battery(amount)
+        return self._repository.update(device)
+
+    # Cihazın pilinden belirtilen miktarda azaltır
+    def drain_device_battery(self, device_id: str, amount: int | float) -> WearableDeviceBase:
+        device = self._repository.get_by_id(device_id)
+        device.consume_battery(amount)
+        return self._repository.update(device)
+
+    # Sistemdeki tüm kayıtlı cihazları döndürür
+    def list_all_devices(self) -> list[WearableDeviceBase]:
+        return self._repository.list_all()
+
+    # Belirli bir kullanıcıya ait cihazları isteğe bağlı kullanımdan kaldırılmış cihazları listeler
+    def list_devices_by_owner(self, owner_name: str, include_retired: bool = True) -> list[WearableDeviceBase]:
+        include_retired = WearableDeviceBase.validate_bool_flag(include_retired, "include_retired")
+        devices = self._repository.filter_by_owner(owner_name)
+        return devices if include_retired else [d for d in devices if not d.is_retired()]
+
+    # Belirli bir çalışma durumundaki cihazları listeler
+    def list_devices_by_status(self, status: str) -> list[WearableDeviceBase]:
+        return self._repository.filter_by_status(status)
+
+    # Pili eşik değerinde veya altında olan aktif/çevrimdışı cihazları artan pil sırasıyla listeler
+    def list_low_battery_devices(
+        self,
+        threshold: int | float = WearableDeviceBase.DEFAULT_LOW_BATTERY_THRESHOLD,
+        owner_name: str | None = None,
+    ) -> list[WearableDeviceBase]:
+        low_devices = self._repository.filter_by_battery_below(threshold, include_retired=False, inclusive=True)
+        if owner_name is None:
+            return low_devices
+        owner_key = WearableDeviceBase.normalize_search_key(owner_name, "owner_name")
+        return [
+            d for d in low_devices
+            if WearableDeviceBase.normalize_search_key(d.owner_name, "owner_name") == owner_key
+        ]
+
+    # Düşük pilli tüm uygun cihazları toplu olarak şarj eder
+    def charge_all_low_battery_devices(
+        self,
+        amount: int | float,
+        threshold: int | float = WearableDeviceBase.DEFAULT_LOW_BATTERY_THRESHOLD,
+        owner_name: str | None = None,
+    ) -> list[WearableDeviceBase]:
+        WearableDeviceBase.validate_battery_value(amount, positive_only=True, field_name="amount")
+        charged: list[WearableDeviceBase] = []
+        for device in self.list_low_battery_devices(threshold=threshold, owner_name=owner_name):
+            device.charge_battery(amount)
+            self._repository.update(device)
+            charged.append(device)
+        return charged
+
+   # Tüm cihaz türlerinde run_diagnostics() metodunu ortak arayüzden çalıştırır
+    def run_fleet_diagnostics(self, owner_name: str | None = None) -> dict[str, JsonValue]:
+        devices = (
+            self.list_devices_by_owner(owner_name, include_retired=True)
+            if owner_name is not None
+            else self._repository.list_all()
+        )
+        health_counts: dict[str, int] = {"healthy": 0, "warning": 0, "critical": 0, "retired": 0}
+        reports: list[JsonValue] = []
+        for device in devices:
+            report = device.run_diagnostics()
+            health_status = str(report["health_status"])
+            health_counts[health_status] = health_counts.get(health_status, 0) + 1
+            reports.append(report)
+        health_summary: dict[str, JsonValue] = {key: count for key, count in health_counts.items()}
+        return {
+            "total_devices": len(devices),
+            "health_summary": health_summary,
+            "reports": reports,
+        }
+
+    # Tüm cihaz türlerinde pil süresi ve sensör yeteneklerini özetler
+    def calculate_fleet_battery_summary(self, owner_name: str | None = None) -> dict[str, JsonValue]:
+        devices = (
+            self.list_devices_by_owner(owner_name, include_retired=False)
+            if owner_name is not None
+            else [d for d in self._repository.list_all() if not d.is_retired()]
+        )
+        if not devices:
+            return {
+                "active_device_count": 0,
+                "average_battery_level": 0.0,
+                "total_remaining_hours": 0.0,
+                "average_remaining_hours": 0.0,
+                "supported_sensors": [],
+            }
+        total_battery = sum(device.battery_level for device in devices)
+        total_hours = sum(device.estimate_remaining_hours() for device in devices)
+        supported_sensors: list[JsonValue] = list(
+            sorted({sensor for device in devices for sensor in device.get_sensor_capabilities()})
+        )
+        return {
+            "active_device_count": len(devices),
+            "average_battery_level": round(total_battery / len(devices), 2),
+            "total_remaining_hours": round(total_hours, 2),
+            "average_remaining_hours": round(total_hours / len(devices), 2),
+            "supported_sensors": supported_sensors,
+        }

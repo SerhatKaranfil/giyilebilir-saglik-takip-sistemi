@@ -11,6 +11,7 @@ from app.modules.module_1.implementations import (
     SmartWatch,
     FitnessBand,
     SmartRing,
+    DeviceService,
 )    
 from app.modules.module_1.repository import DeviceRepository
 
@@ -26,4 +27,5 @@ __all__ = [
     "DeviceRepository",
     "DeviceNotFoundError",
     "DuplicateDeviceError",
+    "DeviceService",
 ]

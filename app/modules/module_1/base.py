@@ -434,16 +434,16 @@ class WearableDeviceBase(ABC):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise InvalidDeviceDataError(
                 "Pil seviyesi bool olmayan sayısal bir değer olmalıdır.",
-                field_name="battery_level")
+                field_name=field_name)
         if not math.isfinite(value) or value < 0 or value > 100:
             raise InvalidDeviceDataError(
                 "Pil seviyesi 0 ile 100 arasında sonlu bir sayı olmalıdır.",
-                field_name="battery_level")
+                field_name=field_name)
         normalized = round(value, 2) if isinstance(value, float) else int(value)
         if positive_only and normalized <= 0:
             raise InvalidDeviceDataError(
                 "Pil işlem miktarı 0'dan büyük olmalıdır.",
-                field_name="battery_level")
+                field_name=field_name)
         return normalized
 
     # Cihaz sahibi adını temizler, fazla boşlukları kaldırır ve en az 2 karakter olup olmadığını doğrular
