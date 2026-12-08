@@ -542,5 +542,139 @@ class TestGoalService(unittest.TestCase):
         self.assertEqual(self.adim.ilerleme_kayitlari, [(self.bugun, 100)])
 
 
+# Haftalık rapor hesaplarını test ettim.
+class TestWeeklyGoalReport(unittest.TestCase):
+    # Bir hafta öncesinden başlayan örnek kayıtları hazırladım.
+    def setUp(self):
+        self.bugun = date.today()
+        self.baslangic = self.bugun - timedelta(days=6)
+        self.eski = self.baslangic - timedelta(days=2)
+        self.servis = GoalService(GoalRepository())
+        self.adim = self.servis.hedef_olustur("adim", 1, "Ali", 10000, self.eski, 0.7)
+        self.uyku = self.servis.hedef_olustur("uyku", 2, "Ali", 8, self.baslangic, time(23))
+        self.aktivite = self.servis.hedef_olustur("aktivite", 3, "Ali", 60, self.bugun, "koşu")
+        self.servis.hedef_olustur("adim", 4, "Ayşe", 100, self.bugun, 0.8)
+        self.servis.ilerleme_guncelle(1, 1000, self.eski)
+        self.servis.ilerleme_guncelle(1, 2000, self.baslangic)
+        self.servis.ilerleme_guncelle(1, 3000, self.bugun)
+        self.servis.ilerleme_guncelle(2, 7.5, self.bugun)
+        self.servis.ilerleme_guncelle(3, 60, self.bugun)
+        self.servis.ilerleme_guncelle(4, 100, self.bugun)
+        self.rapor = self.servis.haftalik_rapor("Ali", self.bugun)
+
+    # Tarih aralığının tam yedi gün olmasını kontrol ettim.
+    def test_rapor_tarihi(self):
+        self.assertEqual(self.rapor.owner_name, "Ali")
+        self.assertEqual(self.rapor.baslangic, self.baslangic)
+        self.assertEqual(self.rapor.bitis, self.bugun)
+        self.assertEqual((self.rapor.bitis - self.rapor.baslangic).days + 1, 7)
+        self.assertEqual(self.servis.haftalik_rapor("Ali").bitis, self.bugun)
+        with self.assertRaises(ValueError):
+            self.servis.haftalik_rapor("Ali", self.bugun + timedelta(days=1))
+
+    # Haftalık ve genel ilerlemenin karıştırılmadığını test ettim.
+    def test_rapor_satirlari(self):
+        satirlar = self.rapor.hedef_satirlari()
+        self.assertEqual(len(satirlar), 3)
+        self.assertEqual(satirlar[0]["goal_id"], 1)
+        self.assertEqual(satirlar[0]["haftalik_ilerleme"], 5000)
+        self.assertEqual(satirlar[0]["toplam_ilerleme"], 6000)
+        self.assertEqual(satirlar[0]["yuzde"], 60)
+        self.assertEqual(satirlar[1]["birim"], "saat")
+        self.assertEqual(satirlar[2]["guncel_durum"], "achieved")
+        self.assertEqual(self.rapor.tamamlanan_hedef_sayisi(), 1)
+
+    # Birimlerin ayrı toplanmasını ve günlük ortalamaları test ettim.
+    def test_rapor_toplam(self):
+        self.assertEqual(self.rapor.birim_toplamlari(), {"adim": 5000, "saat": 7.5, "dakika": 60})
+        ortalamalar = self.rapor.gunluk_ortalamalar()
+        self.assertAlmostEqual(ortalamalar["adim"], 5000 / 7)
+        self.assertAlmostEqual(ortalamalar["saat"], 7.5 / 7)
+        self.assertAlmostEqual(ortalamalar["dakika"], 60 / 7)
+
+    # Günlük detay ve ilerleme yapılan gün sayısını test ettim.
+    def test_gunluk_detay(self):
+        detay = self.rapor.gunluk_detay(self.bugun)
+        self.assertEqual(len(detay), 3)
+        self.assertEqual(detay[0]["miktar"], 3000)
+        self.assertEqual(detay[1]["miktar"], 7.5)
+        self.assertEqual(detay[2]["miktar"], 60)
+        self.assertEqual(len(self.rapor.gunluk_detay(self.baslangic)), 2)
+        self.assertEqual(self.rapor.ilerleme_gun_sayisi(1), 2)
+        self.assertEqual(self.rapor.ilerleme_gun_sayisi(2), 1)
+        with self.assertRaises(KeyError):
+            self.rapor.ilerleme_gun_sayisi(4)
+        with self.assertRaises(ValueError):
+            self.rapor.gunluk_detay(self.eski)
+
+    # Geçmiş raporun gelecekteki kayıtları dahil etmediğini test ettim.
+    def test_gecmis_rapor(self):
+        dun = self.bugun - timedelta(days=1)
+        rapor = self.servis.haftalik_rapor("Ali", dun)
+        satirlar = rapor.hedef_satirlari()
+        self.assertEqual(len(satirlar), 2)
+        self.assertEqual(satirlar[0]["toplam_ilerleme"], 3000)
+        self.assertEqual(satirlar[1]["haftalik_ilerleme"], 0)
+        self.assertEqual(rapor.tamamlanan_hedef_sayisi(), 0)
+
+    # Raporun kopyaları dışarıdan değiştirilemediğini test ettim.
+    def test_rapor_kopyalari(self):
+        satirlar = self.rapor.hedef_satirlari()
+        satirlar[0]["haftalik_ilerleme"] = 0
+        detay = self.rapor.gunluk_detay(self.bugun)
+        detay[0]["miktar"] = 0
+        self.assertEqual(self.rapor.hedef_satirlari()[0]["haftalik_ilerleme"], 5000)
+        self.assertEqual(self.rapor.gunluk_detay(self.bugun)[0]["miktar"], 3000)
+        self.servis.ilerleme_guncelle(1, 100)
+        self.assertEqual(self.rapor.hedef_satirlari()[0]["haftalik_ilerleme"], 5000)
+        self.assertEqual(self.servis.haftalik_rapor("Ali").hedef_satirlari()[0]["haftalik_ilerleme"], 5100)
+
+    # Boş rapor ve hatalı rapor girdilerini kontrol ettim.
+    def test_bos_rapor(self):
+        rapor = self.servis.haftalik_rapor("Veli")
+        self.assertEqual(rapor.hedef_satirlari(), [])
+        self.assertEqual(rapor.birim_toplamlari(), {"adim": 0, "saat": 0, "dakika": 0})
+        self.assertEqual(rapor.gunluk_detay(self.bugun), [])
+        self.assertEqual(rapor.tamamlanan_hedef_sayisi(), 0)
+        with self.assertRaises(ValueError):
+            WeeklyGoalReport("Ali", self.bugun, ["hedef"])
+        with self.assertRaises(ValueError):
+            WeeklyGoalReport("Ayşe", self.bugun, [self.adim])
+        with self.assertRaises(ValueError):
+            WeeklyGoalReport("", self.bugun, [])
+        with self.assertRaises(ValueError):
+            WeeklyGoalReport("Ali", self.bugun, None)
+
+    # Metin raporundaki temel verileri kontrol ettim.
+    def test_rapor_metin(self):
+        metin = self.rapor.metin()
+        self.assertIn("Ali", metin)
+        self.assertIn(str(self.baslangic), metin)
+        self.assertIn("Haftalık toplam: 5000 adim", metin)
+        self.assertIn("Haftalık toplam: 7.5 saat", metin)
+        self.assertIn("Tamamlanan hedef sayısı: 1", metin)
+        self.assertNotIn("Ayşe", metin)
+
+
+# Modül demosunun çıktısını test ettim.
+class TestDemo(unittest.TestCase):
+    # Demo sırasında beklenen çıktıların geldiğini kontrol ettim.
+    def test_demo(self):
+        cikti = StringIO()
+        with redirect_stdout(cikti):
+            main()
+        metin = cikti.getvalue()
+        self.assertIn("Ahmet: 6000/10000 adım", metin)
+        self.assertIn("Tamamlanma yüzdesi: 60.0", metin)
+        self.assertIn("Kalan adım: 4000", metin)
+        self.assertIn("Yürünen mesafe: 4500.0 metre", metin)
+        self.assertIn("Çok biçimlilik 1", metin)
+        self.assertIn("Çok biçimlilik 2", metin)
+        self.assertIn("Duraklatılan hedef: paused", metin)
+        self.assertIn("Sürdürülen hedef: achieved", metin)
+        self.assertIn("Haftalık rapor", metin)
+        self.assertIn("Tamamlanan hedef sayısı: 2", metin)
+
+
 if __name__ == "__main__":
     unittest.main()
