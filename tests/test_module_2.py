@@ -106,6 +106,45 @@ class TestModule2Measurements(unittest.TestCase):
         self.assertTrue(sleep.validate_reading())
         self.assertEqual(sleep.status, "raw")
 
+    def test_step_measurement_from_dict_and_validate(self):
+        data = {
+            "measurement_id": "m-8",
+            "device_id": "watch-02",
+            "value": 10000,
+            "recorded_at": datetime(2026, 12, 8, 20, 0),
+            "daily_goal": 10000,
+        }
+        step = StepMeasurement.from_dict(data)
+        self.assertTrue(step.validate_reading())
+        self.assertIn("%100.0", step.summarize_impact())
 
+    def test_heart_rate_mark_validated_transition(self):
+        now = datetime(2026, 12, 8, 20, 15)
+        hr = HeartRateMeasurement(
+            measurement_id="m-9",
+            device_id="watch-02",
+            value=70,
+            recorded_at=now,
+            resting_hr=64,
+        )
+        hr.mark_validated()
+        self.assertEqual(hr.status, "validated")
+
+        with self.assertRaises(InvalidStatusTransitionError):
+            hr.mark_rejected()
+
+    def test_sleep_rejected_blocks_validation(self):
+        now = datetime(2026, 12, 8, 20, 30)
+        sleep = SleepMeasurement(
+            measurement_id="m-10",
+            device_id="watch-02",
+            value=6.5,
+            recorded_at=now,
+        )
+        sleep.mark_rejected()
+        self.assertEqual(sleep.status, "rejected")
+
+        with self.assertRaises(InvalidStatusTransitionError):
+            sleep.mark_validated()
 if __name__ == "__main__":
     unittest.main()
