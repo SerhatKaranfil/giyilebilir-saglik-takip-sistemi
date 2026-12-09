@@ -1,10 +1,14 @@
 from abc import ABC, abstractmethod
 from datetime import datetime
+from typing import Any, TypeVar
 from .exceptions import InvalidMeasurementValueError, InvalidStatusTransitionError
 
+T = TypeVar("T", bound="MeasurementBase")
 
-# Tüm giyilebilir sağlık ölçümleri için soyut temel sınıf.
+
 class MeasurementBase(ABC):
+    """Tüm giyilebilir sağlık ölçümleri için soyut temel sınıf."""
+
     VALID_STATUSES = ("raw", "validated", "rejected", "archived")
     ALLOWED_TRANSITIONS = {
         "raw": {"validated", "rejected", "archived"},
@@ -13,7 +17,6 @@ class MeasurementBase(ABC):
         "archived": set(),
     }
 
-    # Temel ölçüm alanlarını doğrulayıp ilk duruma atar.
     def __init__(
         self,
         measurement_id: str,
@@ -22,6 +25,7 @@ class MeasurementBase(ABC):
         recorded_at: datetime,
         status: str = "raw",
     ) -> None:
+        """Temel ölçüm alanlarını doğrulayıp ilk duruma atar."""
         self._measurement_id = ""
         self._device_id = ""
         self._value = 0.0
@@ -33,62 +37,62 @@ class MeasurementBase(ABC):
         self.recorded_at = recorded_at
         self.status = status
 
-    # Ölçüm kimliğini döndürür.
     @property
     def measurement_id(self) -> str:
+        """Ölçüm kimliğini döndürür."""
         return self._measurement_id
 
-    # Ölçüm kimliğinin boş olmamasını doğrular.
     @measurement_id.setter
     def measurement_id(self, val: str) -> None:
+        """Ölçüm kimliğinin boş olmamasını doğrular."""
         if not isinstance(val, str) or not val.strip():
             raise InvalidMeasurementValueError("Ölçüm kimliği boş olamaz.")
         self._measurement_id = val.strip()
 
-    # Kaynağı olan cihaz kimliğini döndürür.
     @property
     def device_id(self) -> str:
+        """Kaynağı olan cihaz kimliğini döndürür."""
         return self._device_id
 
-    # Cihaz kimliğinin geçerli metin olmasını doğrular.
     @device_id.setter
     def device_id(self, val: str) -> None:
+        """Cihaz kimliğinin geçerli metin olmasını doğrular."""
         if not isinstance(val, str) or not val.strip():
             raise InvalidMeasurementValueError("Cihaz kimliği boş olamaz.")
         self._device_id = val.strip()
 
-    # Ölçüm değerini döndürür.
     @property
     def value(self) -> float:
+        """Ölçüm değerini döndürür."""
         return self._value
 
-    # Ölçüm değerinin sayısal olmasını doğrular.
     @value.setter
     def value(self, val: float) -> None:
+        """Ölçüm değerinin sayısal olmasını doğrular."""
         if isinstance(val, bool) or not isinstance(val, (int, float)):
             raise InvalidMeasurementValueError("Ölçüm değeri sayısal olmalıdır.")
         self._value = float(val)
 
-    # Ölçüm zaman damgasını döndürür.
     @property
     def recorded_at(self) -> datetime:
+        """Ölçüm zaman damgasını döndürür."""
         return self._recorded_at
 
-    # Ölçüm zamanının datetime nesnesi olduğunu doğrular.
     @recorded_at.setter
     def recorded_at(self, val: datetime) -> None:
+        """Ölçüm zamanının datetime nesnesi olduğunu doğrular."""
         if not isinstance(val, datetime):
             raise InvalidMeasurementValueError("Kayıt zamanı datetime olmalıdır.")
         self._recorded_at = val
 
-    # Mevcut ölçüm durumunu döndürür.
     @property
     def status(self) -> str:
+        """Mevcut ölçüm durumunu döndürür."""
         return self._status
 
-    # Durum geçişinin tanımlı kurallara uygunluğunu denetler.
     @status.setter
     def status(self, new_status: str) -> None:
+        """Durum geçişinin tanımlı kurallara uygunluğunu denetler."""
         if new_status not in self.VALID_STATUSES:
             raise InvalidMeasurementValueError(f"Geçersiz ölçüm durumu: {new_status}")
         if hasattr(self, "_status_initialized") and new_status != self._status:
@@ -100,27 +104,27 @@ class MeasurementBase(ABC):
         self._status = new_status
         self._status_initialized = True
 
-    # Ölçümün iş kurallarına göre doğrulanıp doğrulanmayacağını belirler.
     @abstractmethod
     def validate_reading(self) -> bool:
+        """Ölçümün iş kurallarına göre doğrulanıp doğrulanmayacağını belirler."""
         pass
 
-    # Ölçümün kullanıcı ve hedef açısından özet etkisini üretir.
     @abstractmethod
     def summarize_impact(self) -> str:
+        """Ölçümün kullanıcı ve hedef açısından özet etkisini üretir."""
         pass
 
-    # Ölçümü doğrulanmış duruma geçirir.
     def mark_validated(self) -> None:
+        """Ölçümü doğrulanmış duruma geçirir."""
         self.status = "validated"
 
-    # Ölçümü reddedilmiş duruma geçirir.
     def mark_rejected(self) -> None:
+        """Ölçümü reddedilmiş duruma geçirir."""
         self.status = "rejected"
 
-    # Sözlük verisinden sınıf örneği üretir.
     @classmethod
-    def from_dict(cls, data: dict):
+    def from_dict(cls: type[T], data: dict[str, Any]) -> T:
+        """Sözlük verisinden sınıf örneği üretir."""
         return cls(
             measurement_id=data["measurement_id"],
             device_id=data["device_id"],
@@ -129,7 +133,7 @@ class MeasurementBase(ABC):
             status=data.get("status", "raw"),
         )
 
-    # Belirtilen sayının verilen alt ve üst sınır içinde olup olmadığını kontrol eder.
     @staticmethod
     def is_in_range(amount: float, min_val: float, max_val: float) -> bool:
+        """Belirtilen sayının verilen alt ve üst sınır içinde olup olmadığını kontrol eder."""
         return min_val <= amount <= max_val
