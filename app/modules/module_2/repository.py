@@ -5,10 +5,17 @@ from pathlib import Path
 from typing import Any, Callable, Optional, Type
 from .base import MeasurementBase
 from .exceptions import InvalidMeasurementValueError, MeasurementNotFoundError
+from .implementations import HeartRateMeasurement, SleepMeasurement, StepMeasurement
 
 
 class MeasurementRepository:
     """Ölçüm kayıtlarını yöneten, filtreleyen ve özetleyen depo sınıfı."""
+
+    MEASUREMENT_CLASS_MAP: dict[str, Type[MeasurementBase]] = {
+        "StepMeasurement": StepMeasurement,
+        "HeartRateMeasurement": HeartRateMeasurement,
+        "SleepMeasurement": SleepMeasurement,
+    }
 
     def __init__(self, storage_path: Optional[str] = None) -> None:
         """Depo yapısını ve isteğe bağlı JSON kayıt dosya yolunu başlatır."""
@@ -36,6 +43,10 @@ class MeasurementRepository:
         self._items = [item for item in self._items if item.measurement_id != target.measurement_id]
         return True
 
+    def clear(self) -> None:
+        """Depodaki tüm ölçüm kayıtlarını temizler."""
+        self._items.clear()
+
     def get_by_id(self, measurement_id: str) -> MeasurementBase:
         """Kimliğe göre ölçüm kaydını döndürür; bulunamazsa istisna fırlatır."""
         clean_id = measurement_id.strip()
@@ -57,6 +68,11 @@ class MeasurementRepository:
         """Belirtilen cihaza ait tüm ölçümleri listeler."""
         clean_device = device_id.strip()
         return [item for item in self._items if item.device_id == clean_device]
+
+    def filter_by_status(self, status: str) -> list[MeasurementBase]:
+        """Belirtilen durumdaki tüm ölçümleri listeler."""
+        clean_status = status.strip().lower()
+        return [item for item in self._items if item.status.lower() == clean_status]
 
     def filter_by_date_range(
         self,
@@ -80,6 +96,21 @@ class MeasurementRepository:
     def filter_by_predicate(self, predicate: Callable[[MeasurementBase], bool]) -> list[MeasurementBase]:
         """Verilen koşul fonksiyonuna uyan ölçümleri döndürür."""
         return [item for item in self._items if predicate(item)]
+
+    def get_peak_value(
+        self,
+        measurement_cls: Type[MeasurementBase],
+        device_id: Optional[str] = None,
+    ) -> Optional[MeasurementBase]:
+        """Belirtilen ölçüm türü için en yüksek değere sahip kaydı döndürür."""
+        candidates = [
+            item for item in self._items
+            if isinstance(item, measurement_cls)
+            and (device_id is None or item.device_id == device_id.strip())
+        ]
+        if not candidates:
+            return None
+        return max(candidates, key=lambda item: item.value)
 
     def get_daily_summary(
         self,
@@ -139,6 +170,20 @@ class MeasurementRepository:
             if vals
         }
 
+    def get_overview_stats(self) -> dict[str, Any]:
+        """Depodaki kayıtların tür ve durum bazlı genel istatistiklerini döndürür."""
+        by_type: dict[str, int] = defaultdict(int)
+        by_status: dict[str, int] = defaultdict(int)
+        for item in self._items:
+            by_type[type(item).__name__] += 1
+            by_status[item.status] += 1
+
+        return {
+            "total_records": len(self._items),
+            "by_type": dict(by_type),
+            "by_status": dict(by_status),
+        }
+
     def to_records(self) -> list[dict[str, Any]]:
         """Ölçüm kayıtlarını sözlük listesine dönüştürür."""
         records: list[dict[str, Any]] = []
@@ -169,6 +214,43 @@ class MeasurementRepository:
         with target_path.open("w", encoding="utf-8") as handle:
             json.dump(payload, handle, ensure_ascii=False, indent=2)
         return target_path
+
+    def load_from_json(self, file_path: Optional[str] = None, replace_existing: bool = False) -> int:
+        """JSON dosyasındaki kayıtları okur ve depoya yükler."""
+        target_path = Path(file_path) if file_path else self._storage_path
+        if target_path is None or not target_path.exists():
+            raise InvalidMeasurementValueError("Okunacak JSON dosyası bulunamadı.")
+
+        with target_path.open("r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+
+        raw_items = payload.get("items")
+        if not isinstance(raw_items, list):
+            raise InvalidMeasurementValueError("JSON verisi geçerli 'items' listesi içermiyor.")
+
+        loaded_objects: list[MeasurementBase] = []
+        for row in raw_items:
+            type_name = row.get("measurement_type", "")
+            cls = self.MEASUREMENT_CLASS_MAP.get(type_name)
+            if cls is None:
+                raise InvalidMeasurementValueError(f"Bilinmeyen ölçüm türü: {type_name}")
+
+            obj = cls(
+                measurement_id=row["measurement_id"],
+                device_id=row["device_id"],
+                value=row["value"],
+                recorded_at=datetime.fromisoformat(row["recorded_at"]),
+                status=row.get("status", "raw"),
+            )
+            loaded_objects.append(obj)
+
+        if replace_existing:
+            self.clear()
+
+        for obj in loaded_objects:
+            self.add(obj)
+
+        return len(loaded_objects)
 
     @classmethod
     def from_measurements(cls, measurements: list[MeasurementBase]) -> "MeasurementRepository":
