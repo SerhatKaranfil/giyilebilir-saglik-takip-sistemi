@@ -322,8 +322,8 @@ def run_automated_demo() -> None:
 
 
 # Modül 1 için etkileşimli terminal menüsünü başlatır
-def run_module_1_demo() -> None:
-    service = DeviceService(DeviceRepository())
+def run_module_1_demo(service: DeviceService | None = None) -> None:
+    service = service or DeviceService(DeviceRepository())
     supported_statuses = " / ".join(WearableDeviceBase.SUPPORTED_STATUSES)
     menu = """
 ================ MODÜL 1: CİHAZ YÖNETİMİ ================
